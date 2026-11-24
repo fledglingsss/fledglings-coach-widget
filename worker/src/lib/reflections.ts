@@ -324,6 +324,32 @@ export const SAFEGUARD_SCAN_VERSION = 3;
 export const RAW_ANSWER_MAX_CHARS = 600;
 export const RAW_ROWS_MAX = 20000;
 
+/** One learner's written record at a glance:
+ * [email, answers on record, newest answer time in epoch seconds]. */
+export type LearnerAnswerCount = [string, number, number | null];
+
+/** Who has written what - lets a page list learners and their answer
+ * counts without shipping every answer. Blank answers are skipped
+ * (a skipped question is not something the learner wrote), addresses
+ * are folded to lower case, and the most recently heard-from learner
+ * comes first. */
+export function answersByLearner(rows: RawReflectionRow[]): LearnerAnswerCount[] {
+  const byEmail = new Map<string, { count: number; newest: number | null }>();
+  for (const row of rows) {
+    if (row.answer === "") continue;
+    const email = row.email.toLowerCase();
+    const entry = byEmail.get(email) ?? { count: 0, newest: null };
+    entry.count += 1;
+    if (row.submittedAt !== null && (entry.newest === null || row.submittedAt > entry.newest)) {
+      entry.newest = row.submittedAt;
+    }
+    byEmail.set(email, entry);
+  }
+  return [...byEmail.entries()]
+    .map(([email, entry]): LearnerAnswerCount => [email, entry.count, entry.newest])
+    .sort((a, b) => (b[2] ?? 0) - (a[2] ?? 0) || a[0].localeCompare(b[0]));
+}
+
 export function rawRows(
   unit: AssessmentUnit,
   response: ReflectionResponse,

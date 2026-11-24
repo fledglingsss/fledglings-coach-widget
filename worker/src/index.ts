@@ -87,6 +87,7 @@ import {
   SSO_CHECKS_PER_CODE,
 } from "./lib/sso";
 import {
+  answersByLearner,
   buildCoverage,
   classifyUnit,
   emptyState,
@@ -2894,6 +2895,9 @@ app.get("/portal/reflections", async (c) => {
         .sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0))
         .slice(0, 40),
       rawCount: recent.length,
+      /* Who has written what, for the By-learner list: counts only -
+       * a learner's actual answers are fetched when they are opened. */
+      byLearner: answersByLearner(recent),
       /* Voice of the learner: word families, experience ratings and
        * verbatim asks, all counted from these same scoped answers. */
       insights: {
@@ -4952,6 +4956,9 @@ app.get("/dashboard/cohorts.csv", async (c) => {
   }
 });
 
+const LEARNER_ROWS_PREVIEW = 60;
+const LEARNER_ROWS_FULL_MAX = 1000;
+
 /* One learner's own reflections + wellbeing flags for the drill-in
  * profile. Scope-guarded twice: the code's tag must cover the learner. */
 app.get("/dashboard/learner-reflections", async (c) => {
@@ -4970,7 +4977,10 @@ app.get("/dashboard/learner-reflections", async (c) => {
       .filter((r) => r.email.toLowerCase() === email && r.answer !== "")
       .sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0));
     const flags = state.flags.filter((f) => f.email.toLowerCase() === email);
-    return c.json({ ok: true, count: rows.length, rows: rows.slice(0, 60), flags });
+    /* The profile shows a taste (newest 60); the By-learner reader
+     * asks for the whole record with ?all=1. */
+    const limit = c.req.query("all") === "1" ? LEARNER_ROWS_FULL_MAX : LEARNER_ROWS_PREVIEW;
+    return c.json({ ok: true, count: rows.length, rows: rows.slice(0, limit), flags });
   } catch (err) {
     console.error("[coach] learner reflections error:", String(err));
     return c.json({ error: "service_error" }, 500);

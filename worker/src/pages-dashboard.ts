@@ -188,6 +188,24 @@ export function renderDashboardPage(): string {
     "<div id='rf-flags'></div>" +
     "<div class='dempty' id='rf-flags-empty' hidden>✅ No crisis-pattern matches - every answer on record is checked on every sweep. The written-answer read below goes deeper.</div>" +
     "<div id='rf-scan'><div class='dempty'>Reading the written answers…</div></div></div>" +
+    /* ---------- one learner's own answers ---------- */
+    "<div class='dcard rf-sec' data-rfl='👤 By learner' id='rf-learner-card' hidden>" +
+    "<div id='rfl-list'>" +
+    "<h2>Reflections by learner <span class='dtag' id='rfl-count'></span></h2>" +
+    "<p class='rf-p'>Press a learner to read only their answers, module by module.</p>" +
+    "<div class='dbar'><input type='text' id='rfl-search' aria-label='Search learners by name or email' placeholder='🔍 Search learners…'></div>" +
+    "<div class='chips' id='rfl-chips' style='margin-bottom:10px'>" +
+    "<button type='button' class='chip on' data-rflf='with' aria-pressed='true'>With answers</button>" +
+    "<button type='button' class='chip' data-rflf='none' aria-pressed='false'>No answers yet</button>" +
+    "</div>" +
+    "<div class='dtablewrap'><table class='dtable mi-table' id='rfl-table' aria-label='Learners and their reflection answers'>" +
+    "<thead><tr><th scope='col'>Learner</th><th scope='col'>Cohort</th><th scope='col'>Answers</th><th scope='col'>Last answered</th><th scope='col'><span class='sr-only'>Read their answers</span></th></tr></thead>" +
+    "<tbody id='rfl-body'></tbody></table></div>" +
+    "<div class='dempty' id='rfl-empty' hidden></div>" +
+    "<div class='dmore' id='rfl-more'></div>" +
+    "</div>" +
+    "<div id='rfl-one' hidden></div>" +
+    "</div>" +
     "<div class='dcard rf-sec' data-rfl='📊 Confidence shifts' id='rf-shifts-card'><h2>Confidence shift by module <span class='dmut' style='font-weight:500'>bar = after · ▏marker = before · grey only = awaiting after-module answers</span></h2>" +
     "<div id='rf-shifts'></div></div>" +
     /* ---------- knowledge-check scores ---------- */
@@ -721,8 +739,9 @@ $('mi-module').addEventListener('change',function(){miModule=this.value;miOpen={
 function showProfile(r){
 /* Back returns to where the provider came from - a profile opened
  * from Module insights must not drop them in the Students list. */
-if(view!=='profile')profFrom=view==='modules'?'modules':'students';
-$('prof-back').textContent=profFrom==='modules'?'← Back to module insights':'← Back to students';
+var BACK={home:'← Back to home',modules:'← Back to module insights',reflections:'← Back to reflections',students:'← Back to students'};
+if(view!=='profile')profFrom=BACK[view]?view:'students';
+$('prof-back').textContent=BACK[profFrom];
 go('profile');
 document.querySelectorAll('.dn[data-view]').forEach(function(b){b.classList.toggle('on',b.dataset.view===profFrom)});
 $('dh-title').textContent=r.name;$('dh-sub').textContent=r.email;
@@ -787,7 +806,7 @@ if(!rf||!rf.ok){$('prof-rf-n').textContent=' - ';return;}
 $('prof-rf-n').textContent=rf.count;$('prof-rf-count').textContent=rf.count+' answers';
 if((rf.flags||[]).length){$('prof-flags').innerHTML=
 "<div class='dcard dr-flagbox' style='margin-bottom:16px'><b>⚠ "+rf.flags.length+" answer"+(rf.flags.length===1?'':'s')+" worth a check-in</b>"+
-rf.flags.map(function(f){return "<div class='dr-flag'><span class='dmut'>"+esc2(f.courseTitle)+" · "+esc2(f.question)+"</span>"+
+rf.flags.map(function(f){return "<div class='dr-flag'><span class='dmut'>"+esc2(f.courseTitle)+" · "+esc2(cleanQ(f.question))+"</span>"+
 "<div class='dr-fa'>“"+esc2(f.answer)+"”</div></div>";}).join('')+"</div>";}
 else{$('prof-flags').innerHTML='';}})
 .catch(function(){$('prof-rf-n').textContent=' - ';});
@@ -918,6 +937,132 @@ if(d.status==='building'&&d.responsesEnabled!==false){setTimeout(function(){REF=
 else{$('rf-loading').innerHTML="<div class='dempty'>Could not load reflections - refresh to retry.</div>";}})
 .catch(function(){refLoading=false;
 $('rf-loading').innerHTML="<div class='dempty'>Could not reach the reflections service.</div>";});}
+/* ---------- reflections by learner ---------- */
+/* Pick a learner, read only their answers. The list is built from the
+ * counts shipped with the reflections payload; one learner's answers
+ * are fetched when they are opened and kept for the session. */
+var rflEmail=null,rflFilter='with',rflSearch='',rflShown=25,rflSig='',rflOpenMod=null,RFL_CACHE={},rflLoading=null;
+/* this year's dates drop the year - shorter, and it fits a phone column */
+function rflDate(secs){if(!secs)return ' - ';var dt=new Date(secs*1000);
+var o={day:'numeric',month:'short'};if(dt.getFullYear()!==new Date().getFullYear())o.year='numeric';
+return dt.toLocaleDateString('en-GB',o);}
+/* A question title as a provider should read it. The form builder
+ * labels some titles with its own field type - plumbing, not part of
+ * what the learner was asked - and the questions are our own copy, so
+ * the house rule on long dashes applies (lib/safety.ts plainDashes).
+ * Learners' answers never pass through here: their words stay theirs. */
+var LONG_DASH=String.fromCharCode(8212);
+function cleanQ(q){return String(q||'').replace(/\s*\(Embed\)\s*$/i,'')
+.split(LONG_DASH).map(function(part){return part.trim()}).join(' - ');}
+function rflPeople(){
+var by={};(REF.byLearner||[]).forEach(function(b){by[b[0]]={n:b[1],last:b[2]}});
+var seen={},out=[];
+DATA.learners.forEach(function(r){var k=r.email.toLowerCase();seen[k]=1;var b=by[k]||{n:0,last:null};
+out.push({email:r.email,name:r.name,tags:r.tags,n:b.n,last:b.last});});
+/* answers written by someone since removed from the roster are still
+ * part of the record */
+Object.keys(by).forEach(function(k){if(!seen[k])out.push({email:k,name:k,tags:[],n:by[k].n,last:by[k].last});});
+return out;}
+function renderRfLearners(){
+if(!REF||!DATA)return;
+if(rflEmail){$('rfl-list').hidden=true;$('rfl-one').hidden=false;
+/* fresh data dropped this learner's cached answers: read them again */
+if(!RFL_CACHE[rflEmail]&&rflLoading!==rflEmail)renderRfOne();
+return;}
+$('rfl-list').hidden=false;$('rfl-one').hidden=true;
+var people=rflPeople();
+if(cohortFilter)people=people.filter(function(p){return p.tags.indexOf(cohortFilter)>-1});
+var nWith=people.filter(function(p){return p.n>0}).length;
+$('rfl-count').textContent=nWith+' of '+people.length+' have written answers';
+var q=rflSearch.trim().toLowerCase();
+var counts={'with':nWith,'none':people.length-nWith};
+document.querySelectorAll('#rfl-chips .chip').forEach(function(ch){var k=ch.dataset.rflf;
+var on=!q&&k===rflFilter;
+ch.classList.toggle('on',on);ch.setAttribute('aria-pressed',on?'true':'false');
+ch.innerHTML=esc2(k==='with'?'With answers':'No answers yet')+' <i>'+counts[k]+'</i>';});
+/* a search looks across everyone - the tutor is after a person, not
+ * a filter */
+var rows=q?people.filter(function(p){return (p.name+' '+p.email).toLowerCase().indexOf(q)>-1})
+:people.filter(function(p){return rflFilter==='with'?p.n>0:p.n===0});
+rows.sort(function(a,b){return (b.last||0)-(a.last||0)||a.name.localeCompare(b.name)});
+var sig=rflFilter+'|'+q+'|'+(cohortFilter||'');
+if(sig!==rflSig){rflSig=sig;rflShown=25;}
+var total=rows.length,visible=rows.slice(0,rflShown);
+renderMore('rfl-more',total,visible.length,25,function(all){rflShown=all?total:rflShown+25;renderRfLearners();});
+$('rfl-empty').hidden=total>0;$('rfl-table').hidden=total===0;
+if(!total)$('rfl-empty').textContent=q?'No learner matches that search - check the spelling or clear it.':
+rflFilter==='with'?'No written answers yet - learners appear here once they finish their first reflection.':
+'Every learner here has written at least one answer.';
+$('rfl-body').innerHTML=visible.map(function(p){
+var tags=p.tags.filter(function(t){return t!==DATA.scopedTag}).slice(0,2).map(function(t){return "<span class='dtag'>"+esc2(t)+"</span>"}).join(' ');
+var who="<span><b>"+esc2(p.name)+"</b>"+(p.name!==p.email?"<br><span class='dmut'>"+esc2(p.email)+"</span>":'')+"</span>";
+if(!p.n)return "<tr><td data-k='Learner'>"+who+"</td><td data-k='Cohort'>"+tags+"</td>"+
+"<td data-k='Answers'><span class='dmut'>0</span></td><td data-k='Last answered'><span class='dmut'>Nothing yet</span></td><td></td></tr>";
+return "<tr class='rowlink' data-rflopen='"+esc2(p.email)+"'><td data-k='Learner'>"+who+"</td><td data-k='Cohort'>"+tags+"</td>"+
+"<td data-k='Answers'><span class='ms'>"+p.n+"</span></td><td data-k='Last answered'>"+esc2(rflDate(p.last))+"</td>"+
+"<td class='mi-act'><button type='button' class='dlink'>Read →</button></td></tr>";}).join('');
+document.querySelectorAll('#rfl-body [data-rflopen]').forEach(function(tr){
+tr.onclick=function(){rflEmail=tr.dataset.rflopen;rflOpenMod=null;renderRfOne();};});}
+function renderRfOne(){
+var email=rflEmail;$('rfl-list').hidden=true;var el=$('rfl-one');el.hidden=false;
+var person=DATA.learners.find(function(x){return x.email.toLowerCase()===email.toLowerCase()});
+var name=person?person.name:email;
+function frame(inner,count){
+el.innerHTML="<button type='button' class='dlink' id='rfl-back'>← All learners</button>"+
+"<div class='cardhead' style='margin-top:6px'><h2>"+esc2(name)+
+(count!==null?" <span class='dtag'>"+count+" answer"+(count===1?'':'s')+"</span>":'')+"</h2>"+
+(person?"<button type='button' class='dbtn ghost sm' data-drill='"+esc2(person.email)+"'>Open full profile →</button>":'')+"</div>"+
+(name!==email?"<div class='dmut' style='margin-bottom:12px'>"+esc2(email)+"</div>":'')+inner;
+$('rfl-back').onclick=function(){rflEmail=null;renderRfLearners();};
+wireDrills();}
+function paint(rf){
+var rows=rf.rows||[];
+/* one block per module, most recently answered first */
+var mods={},order=[];
+rows.forEach(function(r){var t=r.courseTitle||'Other';
+if(!mods[t]){mods[t]={t:t,rows:[],last:0};order.push(mods[t]);}
+mods[t].rows.push(r);if((r.submittedAt||0)>mods[t].last)mods[t].last=r.submittedAt||0;});
+order.sort(function(a,b){return b.last-a.last||a.t.localeCompare(b.t)});
+if(rflOpenMod===null&&order.length)rflOpenMod=order[0].t;
+var KIND={pre:0,post:1};
+function kindRank(k){return KIND[k]===undefined?2:KIND[k];}
+var h='';
+if((rf.flags||[]).length)h+="<div class='dr-flagbox'><b>⚠ "+rf.flags.length+" answer"+(rf.flags.length===1?'':'s')+" worth a check-in</b>"+
+rf.flags.map(function(f){return "<div class='dr-flag'><span class='dmut'>"+esc2(f.courseTitle)+" · "+esc2(cleanQ(f.question))+"</span>"+
+"<div class='dr-fa'>“"+esc2(f.answer)+"”</div></div>";}).join('')+"</div>";
+h+=order.map(function(m,i){var open=m.t===rflOpenMod;
+/* before, then after, then anything else - each in the order written */
+var items=m.rows.slice().sort(function(a,b){return kindRank(a.kind)-kindRank(b.kind)||(a.submittedAt||0)-(b.submittedAt||0)});
+return "<div class='rfl-mod"+(open?' open':'')+"'><button type='button' class='rfl-modh' data-rflmod='"+i+"' aria-expanded='"+(open?'true':'false')+"'>"+
+"<span class='mi-chev' aria-hidden='true'>"+(open?'▾':'▸')+"</span><b>"+esc2(m.t)+"</b>"+
+"<span class='dmut'>"+m.rows.length+" answer"+(m.rows.length===1?'':'s')+(m.last?' · '+esc2(rflDate(m.last)):'')+"</span></button>"+
+(open?"<div class='rfl-qa'>"+items.map(function(r){
+var k=r.kind==='pre'?'Before the module':r.kind==='post'?'After the module':(r.unitTitle||'During the module');
+return "<div class='rfl-item'><div class='rfl-k'><span class='dtag'>"+esc2(k)+"</span>"+
+(r.submittedAt?"<span class='dmut'>"+esc2(rflDate(r.submittedAt))+"</span>":'')+"</div>"+
+"<div class='rf-q'>"+esc2(cleanQ(r.question))+"</div><div class='rf-a'>"+esc2(r.answer)+"</div></div>";}).join('')+"</div>":'')+"</div>";}).join('');
+if(!rows.length)h+="<div class='dempty'>No written answers on record for this learner yet - they appear after their first reflection.</div>";
+if(rf.count>rows.length)h+="<p class='dmut' style='margin-top:10px'>Showing the newest "+rows.length+" of "+rf.count+" answers - the Excel download has every one.</p>";
+frame(h,rf.count);
+el.querySelectorAll('[data-rflmod]').forEach(function(b){b.onclick=function(){
+var idx=Number(b.dataset.rflmod),t=order[idx].t;rflOpenMod=rflOpenMod===t?'':t;paint(rf);
+/* the re-render replaced the button: hand keyboard focus back */
+var again=el.querySelectorAll('[data-rflmod]')[idx];if(again){try{again.focus()}catch(e){}}};});}
+if(RFL_CACHE[email]){paint(RFL_CACHE[email]);return;}
+frame("<div class='dempty'>Reading their answers…</div>",null);
+rflLoading=email;
+fetch('/dashboard/learner-reflections?all=1&email='+encodeURIComponent(email))
+.then(function(x){return x.json()}).then(function(rf){
+if(rflLoading===email)rflLoading=null;
+if(rflEmail!==email)return;
+if(!rf||!rf.ok){frame("<div class='dempty'>Could not load their answers - go back and try again, or reload the page.</div>",null);return;}
+RFL_CACHE[email]=rf;paint(rf);})
+.catch(function(){if(rflLoading===email)rflLoading=null;
+if(rflEmail===email)frame("<div class='dempty'>Could not reach the reflections service - check your connection and try again.</div>",null);});}
+$('rfl-search').addEventListener('input',function(){rflSearch=this.value;renderRfLearners();});
+document.querySelectorAll('#rfl-chips .chip').forEach(function(ch){ch.addEventListener('click',function(){
+/* picking a group ends a search - the two would otherwise disagree */
+rflFilter=ch.dataset.rflf;rflSearch='';$('rfl-search').value='';renderRfLearners();});});
 var scoreUnitFilter=null;
 var scoreShown=12,scoreSig='';
 var rfDeckIdx=null;
@@ -985,7 +1130,7 @@ $('rf-flags-count').textContent=flags.length===0?'all clear':open?open+' to revi
 $('rf-flags').innerHTML=flags.map(function(f,i){
 var inRows=DATA&&DATA.learners.some(function(r){return r.email===f.email});
 return "<div class='rf-flag"+(f.acked?' acked':'')+"' id='rff-"+i+"'><b>"+esc2(f.email)+"</b> · "+esc2(f.courseTitle)+
-"<div class='rf-q'>"+esc2(f.question)+"</div><div class='rf-a'>“"+esc2(f.answer)+"”</div>"+
+"<div class='rf-q'>"+esc2(cleanQ(f.question))+"</div><div class='rf-a'>“"+esc2(f.answer)+"”</div>"+
 "<div class='rf-acts'>"+
 (inRows?"<button type='button' class='dlink' data-drill='"+esc2(f.email)+"'>View student →</button>":
 "<a class='dlink' href='mailto:"+encodeURIComponent(f.email)+"'>Email student</a>")+
@@ -1062,7 +1207,8 @@ $('rf-recent-note').textContent=recent.length?('the newest '+recent.length+' of 
 $('rf-recent').innerHTML=recent.map(function(r){
 return "<tr><td class='dmut'>"+esc2(r.email)+"</td><td>"+esc2(r.courseTitle)+"</td>"+
 "<td class='dmut'>"+(r.submittedAt?new Date(r.submittedAt*1000).toLocaleDateString('en-GB',{day:'numeric',month:'short'}):' - ')+"</td>"+
-"<td class='rf-q'>"+esc2(r.question)+"</td><td class='rf-a'>"+esc2(r.answer)+"</td></tr>";}).join('');
+"<td class='rf-q'>"+esc2(cleanQ(r.question))+"</td><td class='rf-a'>"+esc2(r.answer)+"</td></tr>";}).join('');
+renderRfLearners();
 /* flickable sections - wellbeing is always first and always opens
  * first, flags or no flags */
 var rfSecs=Array.prototype.slice.call(document.querySelectorAll('.rf-sec'));
@@ -1419,6 +1565,10 @@ function refreshDone(ok){var b=$('dh-refresh');b.disabled=false;
 b.textContent=ok?'✓ Updated just now':'↻ Refresh data';
 if(ok)setTimeout(function(){if(!b.disabled)b.textContent='↻ Refresh data';},6000);}
 function refetchFresh(final){fetch('/dashboard/data?fresh=1').then(function(r){return r.json()}).then(function(d){
+/* A finished refresh rebuilt the reflections too - drop what this
+ * page read earlier so the Reflections view shows today's answers
+ * without a reload. */
+if(final){REF=null;RFL_CACHE={};REFLECT_COUNT=null;}
 if(d&&!d.error)applyData(d);
 if(final)refreshDone(true);})
 .catch(function(){if(final)refreshDone(false);});}
@@ -1852,6 +2002,27 @@ body{display:block;}
 .mi-m.todo{background:#FBEAE6;color:var(--orange-deep);}
 .mi-m.done{background:#E6F2EB;color:#1A7649;}
 .mi-detail .dlink{margin-top:10px;}
+/* Reflections by learner: one block per module, pressed open to read. */
+.rfl-mod{border:1px solid var(--line);border-radius:12px;margin-top:8px;background:#fff;overflow:hidden;}
+.rfl-mod.open{border-color:#D9D2CE;}
+.rfl-modh{display:flex;align-items:center;gap:10px;width:100%;min-height:48px;border:none;background:none;
+  padding:10px 14px;font-family:inherit;font-size:13.5px;color:var(--ink);text-align:left;cursor:pointer;}
+.rfl-modh:hover{background:#FBFAF9;}
+.rfl-modh:focus-visible{outline:2px solid var(--blue);outline-offset:-2px;border-radius:12px;}
+.rfl-modh b{flex:1;font-weight:700;color:var(--navy);overflow-wrap:anywhere;}
+.rfl-modh .dmut{flex:none;white-space:nowrap;}
+.rfl-qa{padding:2px 14px 14px 42px;border-top:1px solid var(--off);background:#FBFAF9;}
+.rfl-item{padding:12px 0;border-bottom:1px solid var(--off);}
+.rfl-item:last-child{border-bottom:none;padding-bottom:2px;}
+.rfl-k{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+.rfl-item .rf-q{font-size:12.5px;font-weight:600;color:var(--mut);margin-top:7px;}
+.rfl-item .rf-a{font-size:14px;color:var(--ink);overflow-wrap:anywhere;white-space:pre-line;}
+@media(max-width:560px){
+.rfl-qa{padding-left:14px;}
+.rfl-modh{flex-wrap:wrap;gap:4px 10px;}
+.rfl-modh b{flex:1 1 70%;}
+.rfl-modh .dmut{margin-left:28px;}
+}
 /* On a phone each learner reads as a card: the name leads, then each
  * figure on its own labelled line - no sideways scrolling. */
 @media(max-width:560px){

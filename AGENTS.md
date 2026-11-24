@@ -17,6 +17,13 @@ repository. Read these four files before changing anything:
   and `npx tsc --noEmit` clean before any deploy.
 - Deploy only from this worktree (the design-refresh branch) with
   `npx wrangler deploy` from `worker/`.
+- Gate the deploy on the checks' real exit codes. Never chain a
+  deploy after test output that has been piped through a filter: the
+  pipe reports the filter's success and hides a failing test.
+- Never type a long dash, or its escape sequence, into page source:
+  the copy-law test fails on the character wherever it appears,
+  including inside a script. Build it with String.fromCharCode(8212)
+  when code genuinely needs to match one.
 - Verify visually: run a headless walk (scripts in `worker/scripts/`)
   and READ the screenshots before claiming a UI change works.
 

@@ -781,6 +781,57 @@ describe("GET /dashboard/learner-reflections", () => {
     expect(res.status).toBe(403);
   });
 
+  it("refuses the full record too when the learner is outside the scope", async () => {
+    const env = makeEnv();
+    await seedCode(env, "swift-code-1", "Swift Training", "Swift Learners");
+    await seedState(env);
+    const res = await app.request(
+      get("/dashboard/learner-reflections?all=1&email=cal@other.test", await cookieFor("swift-code-1")),
+      undefined, env,
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it("gives the By-learner reader a learner's whole record, the profile a taste", async () => {
+    const env = makeEnv();
+    await seedCode(env, "swift-code-1", "Swift Training", "Swift Learners");
+    const answers = Array.from({ length: 75 }, (_, i) => ({
+      email: "amy@swift.test", courseTitle: "Budgeting", unitTitle: "Pre", kind: "pre",
+      submittedAt: i + 1, question: `Q${i}`, answer: `A${i}`,
+    }));
+    await env.RATE_LIMITS.put(
+      "portal:reflect:v4",
+      JSON.stringify({
+        status: "ready", responsesEnabled: true, cursor: REAL_COURSES2, totalCourses: REAL_COURSES2,
+        coverage: [], shifts: [], flags: [], responses: answers,
+        userTags: { "amy@swift.test": ["Swift Learners"] },
+        preRespondents: [], postRespondents: [], builtAt: new Date().toISOString(),
+      }),
+    );
+    const cookie = await cookieFor("swift-code-1");
+    const taste = (await (
+      await app.request(get("/dashboard/learner-reflections?email=amy@swift.test", cookie), undefined, env)
+    ).json()) as { count: number; rows: unknown[] };
+    expect(taste.count).toBe(75);
+    expect(taste.rows).toHaveLength(60);
+    const whole = (await (
+      await app.request(get("/dashboard/learner-reflections?all=1&email=amy@swift.test", cookie), undefined, env)
+    ).json()) as { count: number; rows: Array<{ answer: string }> };
+    expect(whole.rows).toHaveLength(75);
+    /* Newest first. */
+    expect(whole.rows[0]!.answer).toBe("A74");
+  });
+
+  it("lists who has written answers, for the provider's own learners only", async () => {
+    const env = makeEnv();
+    await seedCode(env, "swift-code-1", "Swift Training", "Swift Learners");
+    await seedState(env);
+    const res = await app.request(get("/portal/reflections", await cookieFor("swift-code-1")), undefined, env);
+    const d = (await res.json()) as { byLearner: Array<[string, number, number | null]> };
+    /* Cal belongs to another provider: not a name, not a count. */
+    expect(d.byLearner).toEqual([["amy@swift.test", 1, 2]]);
+  });
+
   it("rejects without a session", async () => {
     const res = await app.request(get("/dashboard/learner-reflections?email=a@b.co"), undefined, makeEnv());
     expect(res.status).toBe(401);
