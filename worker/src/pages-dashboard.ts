@@ -2122,7 +2122,11 @@ body{display:block;}
 .trk-sw.going,.trk-c.going{background:#FBEBD3;color:#7A4A10;}
 .trk-sw.todo,.trk-c.todo{background:#F9DDD6;color:var(--orange-deep);}
 .trk-sw.none,.trk-c.none{background:#EEEAE8;}
-.trk-wrap{overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:12px;}
+/* position:relative makes this box the positioning parent of the
+ * cells' screen-reader labels. Without it those labels (absolutely
+ * positioned) escape the scroll box and stretch the whole page
+ * sideways by the grid's full width. */
+.trk-wrap{position:relative;overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:12px;}
 .trk-wrap:focus-visible{outline:2px solid var(--blue);outline-offset:2px;}
 .trk{border-collapse:separate;border-spacing:0;font-size:12px;min-width:100%;}
 .trk th,.trk td{border-bottom:1px solid #fff;border-right:1px solid #fff;}

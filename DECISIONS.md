@@ -5,6 +5,7 @@ decision beats re-deriving it from git archaeology.
 
 | Date | Decision | Why |
 | --- | --- | --- |
+| 2026-12-04 | A scrolling box that holds screen-reader-only labels is their positioning parent (position: relative), starting with the tracker grid | The labels are absolutely positioned; without a positioned scroll box they sat at the far right of the wide grid and stretched the whole page 640px sideways on a phone (found on the live walk, fixed the same hour) |
 | 2026-12-04 | Module insights gains a Tracker mode: one row a learner, one column a module, cells Completed / % in progress / Not started / not enrolled, with an Excel-ready export (/dashboard/tracker.csv) | A provider asked for the module view "to look like a tracker", matching the spreadsheet they keep by hand |
 | 2026-12-04 | Tracker columns run most finished first (ties A to Z), recomputed for the cohort on screen | The platform stores no module order, but in a sequence earlier modules have more finishers, so this reads as day 1, day 2... without asking anyone to configure it (UI law 6) |
 | 2026-12-04 | Providers can move a learner between cohort groups from the learner profile (join first, then leave; confirm step; audited without naming the learner; 300 moves a scope a day; shipped OFF: KV ops:group-moves-on = "1" turns it on once a test account confirms leaving a group keeps course enrolments; ops:group-moves-off is the emergency stop) | Provider feedback asked to swap learners between groups without emailing lists in |

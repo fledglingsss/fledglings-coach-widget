@@ -940,7 +940,11 @@ describe("reflections sweep learner filter", () => {
     expect(emails).toContain("amy@swift.test");
     expect(emails).not.toContain("support@vendor.test");
     expect(state.preRespondents).not.toContain("support@vendor.test");
-  });
+    /* Walks a whole sweep build, step by step. Warm it takes under
+     * 100ms; on a cold first run it has crossed the default 5s limit
+     * and failed the suite for no real reason (seen 24 Nov and 4 Dec
+     * 2026), so it gets room to breathe. */
+  }, 20_000);
 });
 
 /* The device link code — how a second device joins now that the
