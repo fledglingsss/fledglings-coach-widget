@@ -4894,10 +4894,23 @@ app.get("/dashboard/outstanding.csv", async (c) => {
   }
 });
 
+/* The cohort or scope a tracker download covers, as a file-name part:
+ * "Swift Learners (09/26)" becomes "swift-learners-09-26". Edge
+ * hyphens are trimmed so a name ending in a bracket does not leave
+ * "...-09-26-.xlsx". */
+function trackerFileSlug(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug || "all";
+}
+
 /* The tracker as a spreadsheet: one row per learner, one column per
- * module in tracker order (most finished first), each cell in words.
- * ?cohort= narrows to one cohort tag, matching the on-screen filter.
- * A byte-order mark leads so spreadsheet apps read the UTF-8 right. */
+ * module in tracker order (programme order, see trackerOrder), each
+ * cell in words. ?cohort= narrows to one cohort tag, matching the
+ * on-screen filter. A byte-order mark leads so spreadsheet apps read
+ * the UTF-8 right. */
 app.get("/dashboard/tracker.csv", async (c) => {
   const access = await portalSession(c);
   if (!access) return c.json({ error: "unauthorised" }, 401);
@@ -4910,7 +4923,7 @@ app.get("/dashboard/tracker.csv", async (c) => {
       : insights.learners;
     const table = trackerTable(insights, learners, access.tag);
     const body = "\uFEFF" + table.map((row) => row.map(csvField).join(",")).join("\r\n");
-    const slug = (cohort || access.tag || "all").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const slug = trackerFileSlug(cohort || access.tag || "all");
     return new Response(body, {
       headers: {
         "Content-Type": "text/csv; charset=utf-8",
@@ -4940,7 +4953,7 @@ app.get("/dashboard/tracker.xlsx", async (c) => {
       timeZone: "Europe/London",
     });
     const bytes = trackerWorkbook(insights, learners, access.tag, today);
-    const slug = (cohort || access.tag || "all").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const slug = trackerFileSlug(cohort || access.tag || "all");
     return new Response(bytes, {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

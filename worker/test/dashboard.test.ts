@@ -1425,6 +1425,20 @@ describe("tracker export and cohort group moves", () => {
     expect((await app.request(get("/dashboard/tracker.xlsx"), undefined, env)).status).toBe(401);
   });
 
+  it("names the download after the cohort without stray punctuation", async () => {
+    const env = makeEnv();
+    await seed(env);
+    const cookie = await cookieFor("swift-code-1");
+    const cohort = encodeURIComponent("Swift Learners (09/26)");
+    for (const ext of ["xlsx", "csv"]) {
+      const res = await app.request(get(`/dashboard/tracker.${ext}?cohort=${cohort}`, cookie), undefined, env);
+      /* A cohort name ending in a bracket used to leave "...-09-26-.xlsx". */
+      expect(res.headers.get("Content-Disposition")).toBe(
+        `attachment; filename="fledglings-module-tracker-swift-learners-09-26.${ext}"`,
+      );
+    }
+  });
+
   it("lists only the provider's own groups", async () => {
     const env = makeEnv();
     await seed(env);
