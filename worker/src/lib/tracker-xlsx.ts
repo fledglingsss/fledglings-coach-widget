@@ -8,7 +8,7 @@ import {
   type ModuleInsightLearner,
   type ModuleInsights,
   TRACKER_WORDS,
-  cohortTagsOf,
+  shownCohort,
   trackerLearnerOrder,
   trackerOrder,
   trackerStatuses,
@@ -44,7 +44,7 @@ export function trackerWorkbook(
   const rows: XlsxCell[][] = [header];
   let lastCohort: string | null = null;
   for (const l of sorted) {
-    const cohort = cohortTagsOf(l.tags, scopeTag).join(", ");
+    const cohort = shownCohort(l, scopeTag);
     /* a blank spacer row between cohorts, as in the provider's sheet */
     if (lastCohort !== null && cohort !== lastCohort) {
       rows.push([
@@ -85,6 +85,10 @@ export function trackerWorkbook(
       { v: "Module order", s: XS.keyHead },
       { v: "Modules run in programme order: days, then weeks, then months. Any module without a day, week or month in its title comes after, most completed first.", s: XS.keyText },
     ],
+    [
+      { v: "Filtering", s: XS.keyHead },
+      { v: "Every heading on the Tracker sheet has a filter arrow: pick a cohort, or show only the learners marked Outstanding on a module.", s: XS.keyText },
+    ],
     [{ v: "Generated", s: XS.keyHead }, { v: generatedOn, s: XS.keyText }],
   ];
 
@@ -95,6 +99,8 @@ export function trackerWorkbook(
       widths: [14, 24, 12, 10, ...order.map(() => 16)],
       headerHeight: 66,
       freeze: { rows: 1, cols: 4 },
+      /* providers filter their own sheet by cohort and by status */
+      autoFilter: true,
     },
     { name: "Key", rows: key, widths: [16, 80] },
   ]);

@@ -23,6 +23,8 @@ export interface XlsxSheet {
   headerHeight?: number;
   /** Freeze panes: rows above and columns left of this cell stay put. */
   freeze?: { rows: number; cols: number };
+  /** Filter arrows on the first row, covering every row and column. */
+  autoFilter?: boolean;
 }
 
 /** Cell styles, by index. Colours follow Excel's own Good / Bad
@@ -115,7 +117,23 @@ export function columnName(index: number): string {
   return name;
 }
 
+/** The range a sheet's header filter covers ("A1:N436"): the first
+ * row's columns, down to the last row. Null when the sheet asks for no
+ * filter or has nothing under its header to filter. */
+export function filterRange(sheet: XlsxSheet): string | null {
+  if (!sheet.autoFilter || sheet.rows.length < 2) return null;
+  const columns = sheet.rows[0]!.length;
+  if (columns === 0) return null;
+  return `A1:${columnName(columns - 1)}${sheet.rows.length}`;
+}
+
+/** "N436" as an absolute reference, "$N$436". */
+function absoluteRef(ref: string): string {
+  return ref.replace(/^([A-Z]+)(\d+)$/, "$$$1$$$2");
+}
+
 function sheetXml(sheet: XlsxSheet): string {
+  const filter = filterRange(sheet);
   const cols = sheet.widths?.length
     ? `<cols>${sheet.widths
         .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`)
@@ -152,6 +170,9 @@ function sheetXml(sheet: XlsxSheet): string {
     /* prints the full width on one page, as many pages down as needed */
     `<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>` +
     `${views}<sheetFormatPr defaultRowHeight="15"/>${cols}<sheetData>${rowsXml}</sheetData>` +
+    /* the schema fixes the order: the filter follows the data and
+     * comes before the page settings */
+    (filter ? `<autoFilter ref="${filter}"/>` : "") +
     `<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>` +
     `<pageSetup orientation="landscape" paperSize="9" fitToWidth="1" fitToHeight="0"/>` +
     `</worksheet>`
@@ -161,6 +182,23 @@ function sheetXml(sheet: XlsxSheet): string {
 /** Excel limits sheet names to 31 characters and a few symbols. */
 function sheetName(name: string): string {
   return name.replace(/[\\/?*[\]:]/g, " ").slice(0, 31) || "Sheet";
+}
+
+/** Spreadsheet apps record a sheet's filter twice: on the sheet, and
+ * as a hidden workbook name pointing at the same range. Writing both
+ * is what a file saved by Excel itself looks like. */
+function filterNamesXml(sheets: XlsxSheet[]): string {
+  const names = sheets
+    .map((sheet, index) => {
+      const range = filterRange(sheet);
+      if (!range) return "";
+      const [from, to] = range.split(":") as [string, string];
+      const quoted = `'${sheetName(sheet.name).replace(/'/g, "''")}'`;
+      const target = `${quoted}!${absoluteRef(from)}:${absoluteRef(to)}`;
+      return `<definedName name="_xlnm._FilterDatabase" localSheetId="${index}" hidden="1">${xmlEscape(target)}</definedName>`;
+    })
+    .join("");
+  return names ? `<definedNames>${names}</definedNames>` : "";
 }
 
 export function buildXlsx(sheets: XlsxSheet[]): Uint8Array {
@@ -197,7 +235,9 @@ export function buildXlsx(sheets: XlsxSheet[]): Uint8Array {
         sheets
           .map((s, i) => `<sheet name="${xmlEscape(sheetName(s.name))}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`)
           .join("") +
-        `</sheets></workbook>`,
+        `</sheets>` +
+        filterNamesXml(sheets) +
+        `</workbook>`,
     ],
     [
       "xl/_rels/workbook.xml.rels",

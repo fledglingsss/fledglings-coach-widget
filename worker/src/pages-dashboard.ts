@@ -460,6 +460,13 @@ s+="<text x='"+(x+bw/2)+"' y='"+(base+16)+"' text-anchor='middle' font-size='9' 
 "<title>"+esc2(labels[i]||'')+"</title>"+esc2(fitLabel(labels[i]||'',slotChars))+"</text>";});
 return s+"</svg>";}
 /* ---------- renders ---------- */
+/* The cohort shown beside a learner: their cohort code, worked out
+ * server-side (lib/cohort-label.ts) so the provider's own tag and the
+ * intake group every learner sits in do not repeat down every row. A
+ * record from before that existed falls back to every tag but the
+ * provider's. Filtering still runs on the full tags. */
+function cohortOf(x){return x.cohort||(x.tags||[]).filter(function(t){return t!==DATA.scopedTag});}
+function cohortChips(x){return cohortOf(x).slice(0,2).map(function(t){return "<span class='dtag'>"+esc2(t)+"</span>"}).join(' ');}
 function scoped(withSearch){var rows=DATA.learners;
 if(cohortFilter)rows=rows.filter(function(r){return r.tags.indexOf(cohortFilter)>-1});
 if(withSearch&&search){var q=search.toLowerCase();
@@ -608,7 +615,7 @@ rows=visible;
 $('s-body').innerHTML=rows.map(function(r){var lg=r.learning,en=r.engagement;
 var modPct=lg.enrolled?Math.round(lg.completed*100/lg.enrolled):0;
 return "<tr data-drill='"+esc2(r.email)+"' class='rowlink'><td><b>"+esc2(r.name)+"</b><br><span class='dmut'>"+esc2(r.email)+"</span></td>"+
-"<td>"+r.tags.slice(0,2).map(function(t){return "<span class='dtag'>"+esc2(t)+"</span>"}).join(' ')+"</td>"+
+"<td>"+cohortChips(r)+"</td>"+
 "<td><span class='ms'>"+lg.completed+"/"+lg.enrolled+"</span><i class='msb'><b style='width:"+modPct+"%;background:#1A7649'></b></i></td>"+
 "<td>"+(lg.minutes?fmtMins(lg.minutes):' - ')+"</td>"+
 "<td class='dmut'>"+esc2(lastInFor(en))+"</td>"+
@@ -621,8 +628,7 @@ var modPct=lg.enrolled?Math.round(lg.completed*100/lg.enrolled):0;
 return "<button type='button' class='scard' data-drill='"+esc2(r.email)+"'>"+
 "<span class='sc-top'><span class='sc-id'><b>"+esc2(r.name)+"</b>"+
 "<span class='sc-mail'>"+esc2(r.email)+"</span></span>"+statusChipFor(r)+"</span>"+
-(r.tags.length?"<span class='sc-tags'>"+r.tags.slice(0,2).map(function(t){
-return "<span class='dtag'>"+esc2(t)+"</span>"}).join('')+"</span>":'')+
+(cohortOf(r).length?"<span class='sc-tags'>"+cohortChips(r)+"</span>":'')+
 "<span class='sc-line'><span class='sc-k'>Modules</span><span class='sc-v'>"+lg.completed+"/"+lg.enrolled+"</span>"+
 "<i class='msb'><b style='width:"+modPct+"%;background:#1A7649'></b></i></span>"+
 "<span class='sc-line'><span class='sc-k'>Study time</span><span class='sc-v'>"+(lg.minutes?fmtMins(lg.minutes):' - ')+"</span></span>"+
@@ -726,9 +732,7 @@ $('mi-head').innerHTML=one?
 "<tr><th scope='col'>Learner</th><th scope='col'>Cohort</th><th scope='col'>Status</th><th scope='col'>Time on module</th><th scope='col'><span class='sr-only'>Open profile</span></th></tr>":
 "<tr><th scope='col'>Learner</th><th scope='col'>Cohort</th><th scope='col'>Completed</th><th scope='col'>In progress</th><th scope='col'>Not started</th><th scope='col'>Flag</th></tr>";
 $('mi-body').innerHTML=visible.map(function(x){var l=x.l;
-/* The scope's own tag is on every learner here, so it says nothing -
- * leaving it out gives the two slots to their actual cohorts. */
-var tags=l.tags.filter(function(t){return t!==DATA.scopedTag}).slice(0,2).map(function(t){return "<span class='dtag'>"+esc2(t)+"</span>"}).join(' ');
+var tags=cohortChips(l);
 var who="<span><b>"+esc2(l.name)+"</b><br><span class='dmut'>"+esc2(l.email)+"</span></span>";
 if(one){var p=x.c[1];
 var st=p>=100?"<span class='dtag mi-done'>✓ Completed</span>":
@@ -769,9 +773,9 @@ return Object.keys(en).map(Number).sort(function(a,b){var ta=MI.modules[a],tb=MI
 var az=ta.localeCompare(tb,'en-GB',{numeric:true,sensitivity:'base'});
 if(sa&&sb)return sa[0]-sb[0]||sa[1]-sb[1]||az;if(sa||sb)return sa?-1:1;
 return (dn[b]||0)-(dn[a]||0)||az;});}
-/* a learner's cohort for sorting and the Cohort column: their tags
- * minus the scope's own tag, which every learner here carries */
-function trkCohort(l){return l.tags.filter(function(t){return t!==DATA.scopedTag}).join(', ');}
+/* a learner's cohort for sorting and the Cohort column: their cohort
+ * code, the same label the Excel download writes */
+function trkCohort(l){return cohortOf(l).join(', ');}
 function renderTracker(learners,nAll){
 var order=trkOrder(learners);
 var q=cohortFilter?'?cohort='+encodeURIComponent(cohortFilter):'';
@@ -1074,7 +1078,7 @@ function rflPeople(){
 var by={};(REF.byLearner||[]).forEach(function(b){by[b[0]]={n:b[1],last:b[2]}});
 var seen={},out=[];
 DATA.learners.forEach(function(r){var k=r.email.toLowerCase();seen[k]=1;var b=by[k]||{n:0,last:null};
-out.push({email:r.email,name:r.name,tags:r.tags,n:b.n,last:b.last});});
+out.push({email:r.email,name:r.name,tags:r.tags,cohort:r.cohort,n:b.n,last:b.last});});
 /* answers written by someone since removed from the roster are still
  * part of the record */
 Object.keys(by).forEach(function(k){if(!seen[k])out.push({email:k,name:k,tags:[],n:by[k].n,last:by[k].last});});
@@ -1110,7 +1114,7 @@ if(!total)$('rfl-empty').textContent=q?'No learner matches that search - check t
 rflFilter==='with'?'No written answers yet - learners appear here once they finish their first reflection.':
 'Every learner here has written at least one answer.';
 $('rfl-body').innerHTML=visible.map(function(p){
-var tags=p.tags.filter(function(t){return t!==DATA.scopedTag}).slice(0,2).map(function(t){return "<span class='dtag'>"+esc2(t)+"</span>"}).join(' ');
+var tags=cohortChips(p);
 var who="<span><b>"+esc2(p.name)+"</b>"+(p.name!==p.email?"<br><span class='dmut'>"+esc2(p.email)+"</span>":'')+"</span>";
 if(!p.n)return "<tr><td data-k='Learner'>"+who+"</td><td data-k='Cohort'>"+tags+"</td>"+
 "<td data-k='Answers'><span class='dmut'>0</span></td><td data-k='Last answered'><span class='dmut'>Nothing yet</span></td><td></td></tr>";

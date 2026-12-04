@@ -1425,6 +1425,60 @@ describe("tracker export and cohort group moves", () => {
     expect((await app.request(get("/dashboard/tracker.xlsx"), undefined, env)).status).toBe(401);
   });
 
+  it("shows a learner's cohort code, not the intake group, and still filters by intake", async () => {
+    const env = makeEnv();
+    const now = Date.now();
+    const intake = "Swift Learners (09/26)";
+    const learner = (id: string, email: string, first: string, code: string) => ({
+      user: { id, email, first_name: first, last_name: "X", tags: ["Swift Learners", code, intake] },
+      courses: [{ title: "Day 1 Pay", progressRate: 100, completed: true }],
+      fetchedAt: now,
+    });
+    await env.RATE_LIMITS.put("roster:v1", JSON.stringify({ listSyncedAt: now, entries: [
+      learner("c1", "amy@swift.test", "Amy", "CE13"),
+      learner("c2", "ben@swift.test", "Ben", "CE14"),
+    ] }));
+    await env.RATE_LIMITS.put("groups:v1", JSON.stringify([
+      { id: "g1", title: intake, members: ["amy@swift.test", "ben@swift.test"] },
+    ]));
+    await seedCode(env, "swift-code-1", "Swift Training", "Swift Learners");
+    const cookie = await cookieFor("swift-code-1");
+
+    const insights = (await (
+      await app.request(get("/dashboard/module-insights", cookie), undefined, env)
+    ).json()) as { learners: Array<{ email: string; cohort: string[]; tags: string[] }> };
+    const amy = insights.learners.find((l) => l.email === "amy@swift.test")!;
+    expect(amy.cohort).toEqual(["CE13"]);
+    /* the full tags still travel: the cohort filter needs the intake */
+    expect(amy.tags).toContain(intake);
+
+    const csv = await (await app.request(get("/dashboard/tracker.csv", cookie), undefined, env)).text();
+    expect(csv).toContain('"Amy X","amy@swift.test","CE13"');
+    expect(csv).toContain('"Ben X","ben@swift.test","CE14"');
+    expect(csv).not.toContain(intake);
+
+    const byIntake = await app.request(
+      get("/dashboard/tracker.xlsx?cohort=" + encodeURIComponent(intake), cookie), undefined, env,
+    );
+    const book = new TextDecoder().decode(new Uint8Array(await byIntake.arrayBuffer()));
+    /* filtering by the intake still finds both learners... */
+    expect(book).toContain(">CE13<");
+    expect(book).toContain(">CE14<");
+    /* ...whose Cohort cells show the code alone */
+    expect(book).not.toContain(">" + intake + "<");
+    /* and the header row carries filter arrows over every row */
+    expect(book).toContain('<autoFilter ref="A1:E4"/>');
+
+    /* the main payload, which feeds the Students table, agrees */
+    listAllMock.mockResolvedValue([] as never);
+    const data = (await (await app.request(get("/dashboard/data", cookie), undefined, env)).json()) as {
+      learners: Array<{ email: string; cohort: string[]; tags: string[] }>;
+    };
+    const ben = data.learners.find((l) => l.email === "ben@swift.test")!;
+    expect(ben.cohort).toEqual(["CE14"]);
+    expect(ben.tags).toContain(intake);
+  });
+
   it("names the download after the cohort without stray punctuation", async () => {
     const env = makeEnv();
     await seed(env);

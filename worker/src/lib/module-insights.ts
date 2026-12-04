@@ -20,6 +20,9 @@ export interface ModuleInsightLearner {
   name: string;
   email: string;
   tags: string[];
+  /** The cohort to show beside their name (see lib/cohort-label.ts).
+   * Absent on records built without it; `tags` still drives filters. */
+  cohort?: string[];
   m: ModuleCell[];
 }
 
@@ -33,6 +36,7 @@ export interface InsightPerson {
   name: string;
   email: string;
   tags: string[];
+  cohort?: string[];
   courses: LwUserCourse[];
 }
 
@@ -89,6 +93,7 @@ export function buildModuleInsights(people: InsightPerson[]): ModuleInsights {
       name: person.name,
       email: person.email,
       tags: person.tags,
+      ...(person.cohort ? { cohort: person.cohort } : {}),
       m: [...byTitle.entries()]
         .map(([title, s]): ModuleCell => [indexOf.get(title)!, s.pct, s.minutes])
         .sort((a, b) => a[0] - b[0]),
@@ -248,12 +253,21 @@ export const TRACKER_WORDS: Record<TrackerStatus, string> = {
   none: "",
 };
 
+/** The cohort written beside a learner in the tracker and its
+ * downloads: their cohort label where the record carries one, else
+ * every tag but the provider's own. The status sums above deliberately
+ * keep using every tag - a learner's intake group is a fair pool to
+ * compare them against even though it is not what the column shows. */
+export function shownCohort(learner: ModuleInsightLearner, scopeTag: string | null): string {
+  return (learner.cohort ?? cohortTagsOf(learner.tags, scopeTag)).join(", ");
+}
+
 /** Learners in tracker order: grouped by cohort, then by name. */
 export function trackerLearnerOrder(
   learners: ModuleInsightLearner[],
   scopeTag: string | null,
 ): ModuleInsightLearner[] {
-  const cohort = (l: ModuleInsightLearner) => cohortTagsOf(l.tags, scopeTag).join(", ");
+  const cohort = (l: ModuleInsightLearner) => shownCohort(l, scopeTag);
   return learners
     .slice()
     .sort((a, b) => compareTitles(cohort(a), cohort(b)) || compareTitles(a.name, b.name));
@@ -273,7 +287,7 @@ export function trackerTable(
   const rows = sorted.map((learner) => [
     learner.name,
     learner.email,
-    cohortTagsOf(learner.tags, scopeTag).join(", "),
+    shownCohort(learner, scopeTag),
     ...statuses.get(learner.email)!.map((x) => TRACKER_WORDS[x.status] || "Not enrolled"),
   ]);
   return [header, ...rows];

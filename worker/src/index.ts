@@ -176,6 +176,7 @@ import {
   type StoredGroup,
 } from "./lib/group-moves";
 import { trackerWorkbook } from "./lib/tracker-xlsx";
+import { cohortLabels } from "./lib/cohort-label";
 import {
   markStale,
   parseRoster,
@@ -4445,10 +4446,23 @@ async function learnerProfile(
  * manager whose code carries tag "swift" sees only swift learners.
  * ================================================================== */
 
+/* Titles of the platform's user groups: the tags a Cohort column
+ * leaves out in favour of the learner's cohort code (see
+ * lib/cohort-label.ts). */
+async function groupTitleSet(env: Env): Promise<Set<string>> {
+  const stored = JSON.parse(
+    (await env.RATE_LIMITS.get(GROUPS_KV_KEY)) || "[]",
+  ) as Array<{ title: string }>;
+  return new Set(stored.map((group) => group.title));
+}
+
 interface DashLearner {
   name: string;
   email: string;
   tags: string[];
+  /** The cohort to show beside their name; `tags` still drives the
+   * cohort filter and scoping. */
+  cohort: string[];
   employability: Record<
     string,
     { latest: number | null; attempts: number; lastAt: number | null; history: number[] }
@@ -4500,6 +4514,7 @@ async function dashboardRows(env: Env, tag: string | null): Promise<{
   } catch (err) {
     console.error("[coach] dashboard risk join failed:", String(err));
   }
+  const groupTitles = await groupTitleSet(env);
   const rows: DashLearner[] = [];
   for (const { user, courses } of sample) {
     if (!user.email) continue;
@@ -4524,6 +4539,7 @@ async function dashboardRows(env: Env, tag: string | null): Promise<{
       }),
       email: user.email,
       tags: user.tags ?? [],
+      cohort: cohortLabels(user.tags ?? [], tag, groupTitles),
       employability: emp,
       tasksDone: summary.tasksDone,
       readiness: summary.readiness,
@@ -4833,6 +4849,7 @@ app.get("/dashboard/data", async (c) => {
  * who is in a provider's cohort. */
 async function moduleInsightsFor(env: Env, tag: string | null): Promise<ModuleInsights> {
   const roster = parseRoster(await env.RATE_LIMITS.get(ROSTER_KV_KEY));
+  const groupTitles = await groupTitleSet(env);
   const people = (roster?.entries ?? [])
     .filter((entry) => entry.user.email && inScope(entry.user.tags ?? [], tag))
     .map((entry) => ({
@@ -4844,6 +4861,7 @@ async function moduleInsightsFor(env: Env, tag: string | null): Promise<ModuleIn
       }),
       email: entry.user.email!,
       tags: entry.user.tags ?? [],
+      cohort: cohortLabels(entry.user.tags ?? [], tag, groupTitles),
       courses: entry.courses,
     }));
   return buildModuleInsights(people);
