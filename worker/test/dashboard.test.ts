@@ -17,6 +17,8 @@ vi.mock("../src/lib/learnworlds", async (importOriginal) => {
     getUserByEmail: vi.fn(),
     getCourseContents: vi.fn(),
     getAssessmentResponses: vi.fn(),
+    addUserToGroup: vi.fn(),
+    removeUserFromGroup: vi.fn(),
   };
 });
 
@@ -24,7 +26,7 @@ import worker, { app, type Env } from "../src/index";
 import { hashLearnerId } from "../src/lib/rate-limit";
 import { signPayload } from "../src/lib/sign";
 import { mintIdentityToken } from "../src/lib/identity";
-import { accurateUserCourses, getAssessmentResponses, getCourseContents, getUserByEmail, listAllUsers, listUsersPage } from "../src/lib/learnworlds";
+import { accurateUserCourses, addUserToGroup, getAssessmentResponses, getCourseContents, getUserByEmail, listAllUsers, listUsersPage, removeUserFromGroup } from "../src/lib/learnworlds";
 
 const listUsersMock = vi.mocked(listUsersPage);
 const listAllMock = vi.mocked(listAllUsers);
@@ -1339,6 +1341,138 @@ describe("module insights — who has finished what, per provider", () => {
     expect(eve.startsWith("\"'=")).toBe(true);
     expect(eve).toContain("Not started");
     expect(lines.join("\n")).not.toContain("zed@other.test");
+  });
+});
+
+describe("tracker export and cohort group moves", () => {
+  type TestEnv = ReturnType<typeof makeEnv>;
+  const addMock = vi.mocked(addUserToGroup);
+  const removeMock = vi.mocked(removeUserFromGroup);
+
+  async function seed(env: TestEnv) {
+    const now = Date.now();
+    const e = (id: string, email: string, first: string, tags: string[], courses: Array<{ title: string; progressRate: number; completed: boolean }>) =>
+      ({ user: { id, email, first_name: first, last_name: "X", tags }, courses, fetchedAt: now });
+    await env.RATE_LIMITS.put("roster:v1", JSON.stringify({ listSyncedAt: now, entries: [
+      e("m1", "amy@swift.test", "Amy", ["Swift Learners", "CW7"], [
+        { title: "Day 1 Pay", progressRate: 100, completed: true },
+        { title: "Day 2 Safeguarding", progressRate: 30, completed: false }]),
+      e("m2", "ben@swift.test", "Ben", ["Swift Learners", "CW8"], [
+        { title: "Day 1 Pay", progressRate: 100, completed: true }]),
+      e("m3", "zed@other.test", "Zed", ["Other Provider"], [
+        { title: "Interviews", progressRate: 10, completed: false }]),
+    ] }));
+    await env.RATE_LIMITS.put("groups:v1", JSON.stringify([
+      { id: "g7", title: "CW7", members: ["amy@swift.test"] },
+      { id: "g8", title: "CW8", members: ["ben@swift.test"] },
+      { id: "gx", title: "Other Intake", members: ["zed@other.test"] },
+    ]));
+    await seedCode(env, "swift-code-1", "Swift Training", "Swift Learners");
+    await env.RATE_LIMITS.put("ops:group-moves-on", "1");
+  }
+  function post(path: string, body: unknown, cookie: string, origin = "http://coach.test") {
+    return new Request(`http://coach.test${path}`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json", Origin: origin },
+      body: JSON.stringify(body),
+    });
+  }
+  beforeEach(() => {
+    addMock.mockReset(); addMock.mockResolvedValue({ ok: true });
+    removeMock.mockReset(); removeMock.mockResolvedValue({ ok: true });
+  });
+
+  it("exports the tracker scoped, in tracker order, filterable by cohort", async () => {
+    const env = makeEnv();
+    await seed(env);
+    const res = await app.request(get("/dashboard/tracker.csv", await cookieFor("swift-code-1")), undefined, env);
+    expect(res.status).toBe(200);
+    const bytes = new Uint8Array(await res.clone().arrayBuffer());
+    expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    const text = await res.text();
+    const lines = text.replace(/^\uFEFF/, "").split("\r\n");
+    expect(lines[0]).toBe('"Name","Email","Cohort","Day 1 Pay","Day 2 Safeguarding"');
+    expect(lines.find((l) => l.includes("amy@swift.test"))).toContain('"Completed","In progress (30%)"');
+    expect(lines.find((l) => l.includes("ben@swift.test"))).toContain('"Completed","Not enrolled"');
+    expect(text).not.toContain("zed@other.test");
+    const one = await app.request(get("/dashboard/tracker.csv?cohort=CW8", await cookieFor("swift-code-1")), undefined, env);
+    const oneText = await one.text();
+    expect(oneText).toContain("ben@swift.test");
+    expect(oneText).not.toContain("amy@swift.test");
+  });
+
+  it("lists only the provider's own groups", async () => {
+    const env = makeEnv();
+    await seed(env);
+    const res = await app.request(get("/dashboard/groups", await cookieFor("swift-code-1")), undefined, env);
+    const body = (await res.json()) as { groups: Array<{ id: string }>; canMove: boolean };
+    expect(body.groups.map((g) => g.id)).toEqual(["g7", "g8"]);
+    expect(body.canMove).toBe(true);
+    expect((await app.request(get("/dashboard/groups"), undefined, env)).status).toBe(401);
+  });
+
+  it("moves a learner: joins first, then leaves, and every view sees it at once", async () => {
+    const env = makeEnv();
+    await seed(env);
+    const res = await app.request(post("/dashboard/groups/move", { email: "Amy@swift.test", groupId: "g8" }, await cookieFor("swift-code-1")), undefined, env);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { ok: boolean; tags: string[]; joined: string; left: string[] };
+    expect(body).toMatchObject({ ok: true, joined: "CW8", left: ["CW7"] });
+    expect(body.tags).toEqual(["Swift Learners", "CW8"]);
+    expect(addMock).toHaveBeenCalledWith(expect.anything(), "g8", "m1");
+    expect(removeMock).toHaveBeenCalledWith(expect.anything(), "g7", "m1");
+    expect(addMock.mock.invocationCallOrder[0]!).toBeLessThan(removeMock.mock.invocationCallOrder[0]!);
+    const roster = JSON.parse(env.RATE_LIMITS.store.get("roster:v1")!);
+    expect(roster.entries.find((e: { user: { email: string } }) => e.user.email === "amy@swift.test").user.tags).toEqual(["Swift Learners", "CW8"]);
+    const groups = JSON.parse(env.RATE_LIMITS.store.get("groups:v1")!);
+    expect(groups.find((g: { id: string }) => g.id === "g8").members).toContain("amy@swift.test");
+    expect(JSON.parse(env.RATE_LIMITS.store.get("portal:reflect:tags-patch")!)["amy@swift.test"]).toEqual(["Swift Learners", "CW8"]);
+    /* the audit names the groups, never the learner */
+    const audit = [...env.RATE_LIMITS.store.entries()].find(([k]) => k.startsWith("ops:audit:"));
+    if (audit) expect(audit[1]).not.toContain("amy@swift.test");
+  });
+
+  it("changes nothing when the join fails", async () => {
+    const env = makeEnv();
+    await seed(env);
+    addMock.mockResolvedValue({ ok: false, status: 500 });
+    const res = await app.request(post("/dashboard/groups/move", { email: "amy@swift.test", groupId: "g8" }, await cookieFor("swift-code-1")), undefined, env);
+    expect(res.status).toBe(502);
+    expect(removeMock).not.toHaveBeenCalled();
+    const groups = JSON.parse(env.RATE_LIMITS.store.get("groups:v1")!);
+    expect(groups.find((g: { id: string }) => g.id === "g7").members).toContain("amy@swift.test");
+  });
+
+  it("refuses another provider's learner, another provider's group, and a foreign origin", async () => {
+    const env = makeEnv();
+    await seed(env);
+    const cookie = await cookieFor("swift-code-1");
+    expect((await app.request(post("/dashboard/groups/move", { email: "zed@other.test", groupId: "g8" }, cookie), undefined, env)).status).toBe(403);
+    expect((await app.request(post("/dashboard/groups/move", { email: "amy@swift.test", groupId: "gx" }, cookie), undefined, env)).status).toBe(403);
+    expect((await app.request(post("/dashboard/groups/move", { email: "amy@swift.test", groupId: "g8" }, cookie, "https://evil.test"), undefined, env)).status).toBe(403);
+    expect((await app.request(post("/dashboard/groups/move", { email: "ben@swift.test", groupId: "g8" }, cookie), undefined, env)).status).toBe(409);
+    expect(addMock).not.toHaveBeenCalled();
+  });
+
+  it("stays off until switched on", async () => {
+    const env = makeEnv();
+    await seed(env);
+    await env.RATE_LIMITS.delete("ops:group-moves-on");
+    const res = await app.request(post("/dashboard/groups/move", { email: "amy@swift.test", groupId: "g8" }, await cookieFor("swift-code-1")), undefined, env);
+    expect(res.status).toBe(503);
+    expect(addMock).not.toHaveBeenCalled();
+    const list = (await (await app.request(get("/dashboard/groups", await cookieFor("swift-code-1")), undefined, env)).json()) as { canMove: boolean };
+    expect(list.canMove).toBe(false);
+  });
+
+  it("honours the off switch", async () => {
+    const env = makeEnv();
+    await seed(env);
+    await env.RATE_LIMITS.put("ops:group-moves-off", "1");
+    const res = await app.request(post("/dashboard/groups/move", { email: "amy@swift.test", groupId: "g8" }, await cookieFor("swift-code-1")), undefined, env);
+    expect(res.status).toBe(503);
+    const list = (await (await app.request(get("/dashboard/groups", await cookieFor("swift-code-1")), undefined, env)).json()) as { canMove: boolean };
+    expect(list.canMove).toBe(false);
   });
 });
 

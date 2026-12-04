@@ -134,16 +134,29 @@ export function renderDashboardPage(): string {
     "<div class='dbar'>" +
     "<label class='sr-only' for='mi-module'>Show one module</label>" +
     "<select id='mi-module' class='dselect'><option value=''>All modules</option></select>" +
-    "<a class='dbtn ghost' href='/dashboard/outstanding.csv'>⬇ Unfinished modules CSV</a></div>" +
+    "<a class='dbtn ghost' id='mi-csv' href='/dashboard/outstanding.csv'>⬇ Unfinished modules CSV</a>" +
+    "<a class='dbtn ghost' id='trk-csv' href='/dashboard/tracker.csv' hidden>⬇ Download tracker (Excel)</a></div>" +
+    "<div class='chips' id='mi-mode' role='group' aria-label='How to show the modules' style='margin-bottom:8px'>" +
+    "<button type='button' class='chip on' data-mm='list' aria-pressed='true'>By learner</button>" +
+    "<button type='button' class='chip' data-mm='grid' aria-pressed='false'>Tracker</button></div>" +
     "<div class='chips' id='mi-chips' style='margin-bottom:10px'>" +
     "<button type='button' class='chip on' data-mi='all' aria-pressed='true'>All learners</button>" +
     "<button type='button' class='chip' data-mi='out' aria-pressed='false'>Not finished</button>" +
     "<button type='button' class='chip' data-mi='done' aria-pressed='false'>Finished</button>" +
     "</div>" +
-    "<div class='dcard'><div class='dtablewrap'><table class='dtable mi-table' aria-label='Module completion by learner'>" +
+    "<div class='dcard' id='mi-list'><div class='dtablewrap'><table class='dtable mi-table' aria-label='Module completion by learner'>" +
     "<thead id='mi-head'></thead><tbody id='mi-body'></tbody></table>" +
     "<div class='dempty' id='mi-empty' hidden></div>" +
     "<div class='dmore' id='mi-more'></div></div></div>" +
+    /* Tracker: one row a learner, one column a module, in the order the
+     * modules are taken - the provider's own spreadsheet, kept live. */
+    "<div class='dcard' id='mi-grid' hidden>" +
+    "<div class='trk-key' aria-hidden='true'><span><i class='trk-sw done'></i>Completed</span>" +
+    "<span><i class='trk-sw going'></i>In progress</span><span><i class='trk-sw todo'></i>Not started</span>" +
+    "<span><i class='trk-sw none'></i>Not enrolled</span><span class='dmut'>Modules run left to right, most finished first</span></div>" +
+    "<div class='trk-wrap' tabindex='0' aria-label='Module tracker, scrolls sideways'><table class='trk' id='trk'></table></div>" +
+    "<div class='dempty' id='trk-empty' hidden></div>" +
+    "<div class='dmore' id='trk-more'></div></div>" +
     "</section>" +
 
     /* ---------- cohorts ---------- */
@@ -632,6 +645,7 @@ function fmtMins(m){return m>=60?Math.floor(m/60)+'h '+(m%60)+'m':m+'m';}
  * record. Enrolled-but-unfinished modules are the flag; weakest first
  * so the opening slice is the chase list. */
 var MI=null,miStale=true,miLoading=false,miFilter='all',miModule='',miShown=25,miSig='',miOpen={},miFocus=null;
+var miMode='list',trkShown=40,trkSig='';
 function miStats(l){var done=0,going=0,todo=0;
 l.m.forEach(function(c){if(c[1]>=100)done++;else if(c[1]>0)going++;else todo++;});
 return {done:done,going:going,todo:todo,enrolled:l.m.length,out:going+todo};}
@@ -670,7 +684,7 @@ if(modIdx<0||!enr[modIdx]){miModule='';modIdx=-1;}
 $('mi-module').innerHTML="<option value=''>All modules</option>"+MI.modules.map(function(t,i){
 if(!enr[i])return '';
 return "<option value='"+esc2(t)+"'"+(i===modIdx?' selected':'')+">"+esc2(t)+" ("+(unf[i]||0)+" not finished)</option>";}).join('');
-var one=modIdx>=0;
+var one=modIdx>=0&&miMode!=='grid';
 var rows=[];
 learners.forEach(function(l){
 if(one){var c=miCell(l,modIdx);if(c)rows.push({l:l,c:c,out:c[1]<100,fin:c[1]>=100});}
@@ -683,6 +697,11 @@ else if(!nAll){read='No learners in this cohort yet - they appear here once they
 else{var E=0,D=0,G=0;rows.forEach(function(x){E+=x.s.enrolled;D+=x.s.done;G+=x.s.going;});
 read=nOut+' of these '+nAll+' learners have at least one enrolled module still to finish. '+fmtN(D)+' of '+fmtN(E)+' enrolled modules are complete ('+(E?Math.round(D*100/E):0)+'%); '+fmtN(G)+' are under way and '+fmtN(E-D-G)+' have not been started. Press a learner to see which.';}
 $('mi-read').textContent=read;
+var grid=miMode==='grid';
+$('mi-list').hidden=grid;$('mi-grid').hidden=!grid;$('mi-csv').hidden=grid;$('trk-csv').hidden=!grid;
+$('mi-module').hidden=grid;
+document.querySelectorAll('#mi-mode .chip').forEach(function(ch){var on=ch.dataset.mm===miMode;
+ch.classList.toggle('on',on);ch.setAttribute('aria-pressed',on?'true':'false');});
 var counts={all:nAll,out:nOut,done:nFin};
 document.querySelectorAll('#mi-chips .chip').forEach(function(ch){var k=ch.dataset.mi;
 ch.classList.toggle('on',k===miFilter);ch.setAttribute('aria-pressed',k===miFilter?'true':'false');
@@ -692,6 +711,7 @@ if(miFilter==='done')rows=rows.filter(function(x){return x.fin});
 rows.sort(function(a,b){
 if(one)return miRank(a.c[1])-miRank(b.c[1])||b.c[1]-a.c[1]||a.l.name.localeCompare(b.l.name);
 return b.s.out-a.s.out||b.s.going-a.s.going||a.l.name.localeCompare(b.l.name);});
+if(grid){renderTracker(rows.map(function(x){return x.l}),nAll);return;}
 var sig=miFilter+'|'+miModule+'|'+(cohortFilter||'');
 if(sig!==miSig){miSig=sig;miShown=25;}
 var total=rows.length;var visible=rows.slice(0,miShown);
@@ -735,6 +755,47 @@ wireDrills();}
 document.querySelectorAll('#mi-chips .chip').forEach(function(ch){
 ch.addEventListener('click',function(){miFilter=ch.dataset.mi;if(MI)renderModuleInsights();});});
 $('mi-module').addEventListener('change',function(){miModule=this.value;miOpen={};if(MI)renderModuleInsights();});
+document.querySelectorAll('#mi-mode .chip').forEach(function(ch){
+ch.addEventListener('click',function(){miMode=ch.dataset.mm;if(MI)renderModuleInsights();});});
+/* Tracker: columns in the order modules are taken. The platform does
+ * not store that order, but in a sequence earlier modules have more
+ * learners finished, so columns run most finished first (ties A to Z).
+ * Mirrors trackerOrder in lib/module-insights.ts. */
+function trkOrder(learners){var en={},dn={};
+learners.forEach(function(l){l.m.forEach(function(c){en[c[0]]=(en[c[0]]||0)+1;if(c[1]>=100)dn[c[0]]=(dn[c[0]]||0)+1;});});
+return Object.keys(en).map(Number).sort(function(a,b){return (dn[b]||0)-(dn[a]||0)||
+MI.modules[a].localeCompare(MI.modules[b],'en-GB',{numeric:true,sensitivity:'base'});});}
+/* a learner's cohort for sorting and the Cohort column: their tags
+ * minus the scope's own tag, which every learner here carries */
+function trkCohort(l){return l.tags.filter(function(t){return t!==DATA.scopedTag}).join(', ');}
+function renderTracker(learners,nAll){
+var order=trkOrder(learners);
+var q=cohortFilter?'?cohort='+encodeURIComponent(cohortFilter):'';
+$('trk-csv').setAttribute('href','/dashboard/tracker.csv'+q);
+learners=learners.slice().sort(function(a,b){var ca=trkCohort(a),cb=trkCohort(b);
+return ca.localeCompare(cb,'en-GB',{numeric:true})||a.name.localeCompare(b.name);});
+var sig=miFilter+'|'+(cohortFilter||'');
+if(sig!==trkSig){trkSig=sig;trkShown=40;}
+var total=learners.length,visible=learners.slice(0,trkShown);
+renderMore('trk-more',total,visible.length,40,function(all){trkShown=all?total:trkShown+40;renderModuleInsights();});
+$('trk-empty').hidden=total>0&&order.length>0;
+$('trk').hidden=!(total>0&&order.length>0);
+if(!total||!order.length){$('trk-empty').textContent=!nAll?'No learners here yet - they appear once they are added and enrolled on a module.':
+!order.length?'Nobody here is enrolled on a module yet - enrolments appear after the next refresh.':
+'No learners match - pick a different filter.';$('trk').innerHTML='';return;}
+var head="<thead><tr><th scope='col' class='trk-who'>Learner</th><th scope='col' class='trk-co'>Cohort</th>"+
+order.map(function(i){var t=MI.modules[i];return "<th scope='col' class='trk-mh' title='"+esc2(t)+"'><span>"+esc2(t)+"</span></th>";}).join('')+"</tr></thead>";
+var body="<tbody>"+visible.map(function(l){var by={};l.m.forEach(function(c){by[c[0]]=c;});
+return "<tr><th scope='row' class='trk-who'><button type='button' class='trk-name' data-drill='"+esc2(l.email)+"'>"+
+"<b>"+esc2(l.name)+"</b><span class='dmut'>"+esc2(l.email)+"</span></button></th>"+
+"<td class='trk-co'>"+esc2(trkCohort(l))+"</td>"+
+order.map(function(i){var c=by[i],t=esc2(MI.modules[i]);
+if(!c)return "<td class='trk-c none' title='"+t+": not enrolled'><span class='sr-only'>Not enrolled</span></td>";
+if(c[1]>=100)return "<td class='trk-c done' title='"+t+": completed'>✓<span class='sr-only'> Completed</span></td>";
+if(c[1]>0)return "<td class='trk-c going' title='"+t+": in progress, "+c[1]+"%'>"+c[1]+"%<span class='sr-only'> in progress</span></td>";
+return "<td class='trk-c todo' title='"+t+": not started'>Not started</td>";}).join('')+"</tr>";}).join('')+"</tbody>";
+$('trk').innerHTML=head+body;
+wireDrills();}
 /* ---------- learner profile: central record + analysis ---------- */
 function showProfile(r){
 /* Back returns to where the provider came from - a profile opened
@@ -771,7 +832,8 @@ return "<div class='vs-row'><span class='vs-l'>"+esc2(label)+"</span>"+
 "<div class='vs-b'><i style='width:"+Math.round(avg*100/mx)+"%;background:#C9C2BE'></i></div><span class='vs-v'>"+esc2(fmtF(avg))+" <i>"+(cohortTag?'cohort':'scope')+" avg</i></span></div>";}
 $('prof-body').innerHTML=
 "<div class='dcard dr-head'><div><b style='font-size:19px'>"+esc2(r.name)+"</b><br><span class='dmut'>"+esc2(r.email)+"</span> "+
-r.tags.map(function(t){return "<span class='dtag'>"+esc2(t)+"</span>"}).join(' ')+" "+tierChip+"</div></div>"+
+"<span id='prof-tags'>"+r.tags.map(function(t){return "<span class='dtag'>"+esc2(t)+"</span>"}).join(' ')+"</span> "+tierChip+"</div></div>"+
+"<div class='dcard' id='prof-group' hidden></div>"+
 "<div class='kpigrid'>"+
 statCard(lg.completed+"<small style='font-size:16px;color:#6D777F'>/"+lg.enrolled+"</small>",'Modules completed',lg.inProgress+' in progress · '+(cohortTag?'cohort':'scope')+' avg '+avgMods,modPct,'#1A7649')+
 statCard(lg.minutes?fmtMins(lg.minutes):' - ','Time on the platform',(cohortTag?'cohort':'scope')+' avg '+fmtMins(avgMins),null)+
@@ -798,6 +860,7 @@ return "<div class='dr-mod'><span class='dr-mt"+(m.done?' done':'')+"' title='"+
 "<a class='dbtn ghost sm' href='/dashboard/reflections.csv'>⬇ All reflections (CSV)</a>"+
 "</div>";
 window.scrollTo({top:0,behavior:'smooth'});
+renderGroupCard(r);
 /* Deterministic crisis flags lead (duty of care, rule-based); the
  * count fills the stat card. */
 fetch('/dashboard/learner-reflections?email='+encodeURIComponent(r.email))
@@ -836,6 +899,55 @@ else{out+="<p class='dmut'>No single answer is picked out here. All "+ins.count+
 el.innerHTML=out;})
 .catch(function(){var el=$('prof-insight');
 if(el)el.innerHTML="<span class='dmut'>Could not read their answers just now - the CSV below has all of them.</span>";});}
+
+/* ---------- cohort groups: move a learner between the provider's own groups ---------- */
+var GR=null,grLoading=null;
+function loadGroups(){if(GR)return Promise.resolve(GR);if(grLoading)return grLoading;
+grLoading=fetch('/dashboard/groups').then(function(x){return x.json()}).then(function(d){grLoading=null;
+GR=(d&&d.groups)?d:{groups:[],canMove:false};return GR;}).catch(function(){grLoading=null;return {groups:[],canMove:false};});
+return grLoading;}
+function renderGroupCard(r){var card=$('prof-group');if(!card)return;
+loadGroups().then(function(g){if(!$('prof-group')||$('prof-group')!==card)return;
+if(!g.canMove||g.groups.length<2){card.hidden=true;return;}
+var now=g.groups.filter(function(x){return r.tags.indexOf(x.title)>-1});
+var others=g.groups.filter(function(x){return r.tags.indexOf(x.title)<0});
+card.hidden=false;
+card.innerHTML="<h2>Cohort group</h2>"+
+"<div class='grp-now'><span class='dmut'>In:</span> "+(now.length?now.map(function(x){return "<span class='dtag'>"+esc2(x.title)+"</span>"}).join(' '):
+"<span class='dmut'>none of your groups</span>")+"</div>"+
+"<div class='grp-row'><label class='sr-only' for='grp-to'>Move to group</label>"+
+"<select id='grp-to' class='dselect'><option value=''>Move to another group…</option>"+
+others.map(function(x){return "<option value='"+esc2(x.id)+"'>"+esc2(x.title)+" ("+x.count+" learner"+(x.count===1?'':'s')+")</option>"}).join('')+"</select>"+
+"<button type='button' class='dbtn ghost' id='grp-go' disabled>Move</button></div>"+
+"<div id='grp-msg' aria-live='polite'></div>";
+var sel=$('grp-to'),go=$('grp-go'),msg=$('grp-msg');
+sel.onchange=function(){go.disabled=!sel.value;msg.innerHTML='';};
+go.onclick=function(){var to=g.groups.find(function(x){return x.id===sel.value});if(!to)return;
+var from=now.map(function(x){return x.title}).join(', ');
+msg.innerHTML="<div class='grp-confirm'>Move <b>"+esc2(r.name)+"</b>"+(from?" from <b>"+esc2(from)+"</b>":'')+" to <b>"+esc2(to.title)+"</b>? "+
+"This changes their group on the platform straight away. Their progress and answers stay as they are."+
+"<div class='grp-row'><button type='button' class='dbtn navy' id='grp-yes'>Yes, move them</button>"+
+"<button type='button' class='dbtn ghost' id='grp-no'>Cancel</button></div></div>";
+$('grp-no').onclick=function(){msg.innerHTML='';sel.focus();};
+var yes=$('grp-yes');yes.focus();
+yes.onclick=function(){yes.disabled=true;yes.textContent='Moving…';$('grp-no').disabled=true;
+fetch('/dashboard/groups/move',{method:'POST',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({email:r.email,groupId:to.id})}).then(function(x){return x.json().then(function(d){return {s:x.status,d:d}})})
+.then(function(res){var d=res.d||{};
+if(!d.ok){var why={already_there:'They are already in that group.',not_your_learner:'This learner is not in your cohort, so they cannot be moved from here.',
+not_your_group:'That group belongs to another provider, so it cannot be used from here.',daily_limit:'You have reached today\'s limit for group moves - try again tomorrow, or email us the list.',
+moves_off:'Group moves are switched off just now - email us the list and we will do it.',platform_add_failed:'The platform did not accept the move, so nothing has changed. Try again in a minute.'}[d.error]||
+'The move did not go through, so nothing has changed. Try again in a minute.';
+msg.innerHTML="<div class='grp-err'>"+esc2(why)+"</div>";return;}
+r.tags=d.tags;var row=(DATA.learners||[]).find(function(x){return x.email===r.email});if(row)row.tags=d.tags;
+var pt=$('prof-tags');if(pt)pt.innerHTML=d.tags.map(function(t){return "<span class='dtag'>"+esc2(t)+"</span>"}).join(' ');
+if(MI){var ml=MI.learners.find(function(x){return x.email===r.email});if(ml)ml.tags=d.tags;}
+miStale=true;
+GR.groups.forEach(function(x){if(x.title===d.joined)x.count++;if((d.left||[]).indexOf(x.title)>-1)x.count=Math.max(0,x.count-1);});
+renderGroupCard(r);
+setTimeout(function(){var m=$('grp-msg');if(m)m.innerHTML="<div class='grp-done'>✓ Moved to "+esc2(d.joined)+
+((d.stuck||[]).length?". They are still listed in "+esc2(d.stuck.join(', '))+" on the platform - we will tidy that up.":'')+"</div>";},0);})
+.catch(function(){msg.innerHTML="<div class='grp-err'>Could not reach the server, so nothing has changed. Check your connection and try again.</div>";});};};});}
 
 function renderCohorts(){var tags=DATA.tags||[];
 $('co-empty').hidden=tags.length>0;
@@ -2002,6 +2114,53 @@ body{display:block;}
 .mi-m.todo{background:#FBEAE6;color:var(--orange-deep);}
 .mi-m.done{background:#E6F2EB;color:#1A7649;}
 .mi-detail .dlink{margin-top:10px;}
+/* Module tracker grid. */
+.trk-key{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:12px;font-weight:600;color:var(--ink);margin-bottom:12px;}
+.trk-key span{display:inline-flex;align-items:center;gap:6px;}
+.trk-sw{width:14px;height:14px;border-radius:4px;display:inline-block;}
+.trk-sw.done,.trk-c.done{background:#DCEFE3;color:#1A7649;}
+.trk-sw.going,.trk-c.going{background:#FBEBD3;color:#7A4A10;}
+.trk-sw.todo,.trk-c.todo{background:#F9DDD6;color:var(--orange-deep);}
+.trk-sw.none,.trk-c.none{background:#EEEAE8;}
+.trk-wrap{overflow:auto;max-height:70vh;border:1px solid var(--line);border-radius:12px;}
+.trk-wrap:focus-visible{outline:2px solid var(--blue);outline-offset:2px;}
+.trk{border-collapse:separate;border-spacing:0;font-size:12px;min-width:100%;}
+.trk th,.trk td{border-bottom:1px solid #fff;border-right:1px solid #fff;}
+.trk thead th{position:sticky;top:0;z-index:2;background:var(--navy);color:#fff;font-weight:600;text-align:center;
+  vertical-align:bottom;padding:10px 8px;}
+.trk-mh{min-width:104px;max-width:104px;}
+.trk-mh span{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;line-height:1.25;font-size:11.5px;}
+.trk .trk-who{position:sticky;left:0;z-index:1;background:#fff;text-align:left;min-width:190px;max-width:220px;
+  border-right:2px solid var(--line);}
+.trk thead .trk-who{z-index:3;background:var(--navy);}
+.trk .trk-co{background:#FBFAF9;color:var(--blue);font-weight:600;min-width:90px;max-width:140px;padding:0 10px;font-size:11.5px;}
+.trk thead .trk-co{background:var(--navy);color:#fff;}
+.trk-name{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;min-height:44px;border:none;background:none;
+  padding:6px 10px;font-family:inherit;font-size:12.5px;color:var(--ink);text-align:left;cursor:pointer;}
+.trk-name b{font-weight:700;color:var(--navy);}
+.trk-name .dmut{font-size:11px;overflow:hidden;text-overflow:ellipsis;max-width:190px;white-space:nowrap;}
+.trk-name:hover b{text-decoration:underline;}
+.trk-name:focus-visible{outline:2px solid var(--blue);outline-offset:-2px;border-radius:8px;}
+.trk-c{text-align:center;font-weight:700;height:44px;padding:0 6px;white-space:nowrap;}
+.trk tbody tr:hover .trk-who{background:#FBFAF9;}
+@media(max-width:560px){
+.trk .trk-who{min-width:118px;max-width:132px;}
+.trk-name{padding:6px 8px;}
+.trk-name .dmut{display:none;}
+.trk .trk-co{min-width:64px;max-width:90px;padding:0 6px;}
+.trk-mh{min-width:84px;max-width:84px;}
+.trk-c{font-size:11px;}
+}
+/* Cohort group card on a learner's profile. */
+.grp-now{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:12px;font-size:13px;}
+.grp-row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;}
+.grp-row .dselect{flex:1 1 220px;}
+.grp-confirm{margin-top:12px;padding:12px 14px;border-radius:12px;background:#FBF1E4;color:#5C3A0E;font-size:13.5px;}
+.grp-confirm .grp-row{margin-top:10px;}
+.dbtn.navy{background:var(--navy);}
+.dbtn.navy:hover{background:#0A3554;}
+.grp-done{margin-top:12px;padding:10px 14px;border-radius:12px;background:#E6F2EB;color:#1A7649;font-weight:600;font-size:13.5px;}
+.grp-err{margin-top:12px;padding:10px 14px;border-radius:12px;background:#FBEAE6;color:var(--orange-deep);font-weight:600;font-size:13.5px;}
 /* Reflections by learner: one block per module, pressed open to read. */
 .rfl-mod{border:1px solid var(--line);border-radius:12px;margin-top:8px;background:#fff;overflow:hidden;}
 .rfl-mod.open{border-color:#D9D2CE;}

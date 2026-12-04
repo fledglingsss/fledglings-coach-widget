@@ -5,6 +5,10 @@ decision beats re-deriving it from git archaeology.
 
 | Date | Decision | Why |
 | --- | --- | --- |
+| 2026-12-04 | Module insights gains a Tracker mode: one row a learner, one column a module, cells Completed / % in progress / Not started / not enrolled, with an Excel-ready export (/dashboard/tracker.csv) | A provider asked for the module view "to look like a tracker", matching the spreadsheet they keep by hand |
+| 2026-12-04 | Tracker columns run most finished first (ties A to Z), recomputed for the cohort on screen | The platform stores no module order, but in a sequence earlier modules have more finishers, so this reads as day 1, day 2... without asking anyone to configure it (UI law 6) |
+| 2026-12-04 | Providers can move a learner between cohort groups from the learner profile (join first, then leave; confirm step; audited without naming the learner; 300 moves a scope a day; shipped OFF: KV ops:group-moves-on = "1" turns it on once a test account confirms leaving a group keeps course enrolments; ops:group-moves-off is the emergency stop) | Provider feedback asked to swap learners between groups without emailing lists in |
+| 2026-12-04 | A group is a provider's to move learners in when it holds at least one of their learners and no other provider's; non-roster accounts (tutors) are ignored by the test; whole-school codes see every group with a learner in it | Lets providers manage their own intakes while making another provider's group impossible to touch; a brand-new empty group needs its first learner added on the platform |
 | 2026-11-07 | Adopted standing docs (CONTEXT, UI, DECISIONS) and ticketed UI refinement | Following rory.ridgers' working system at the founder's request: small tickets, standing context, outcomes logged |
 | 2026-11-07 | Ticket 01 DONE: Refresh button talks while it works and confirms with a tick | UI.md law 5: nothing a user triggers completes silently |
 | 2026-11-07 | Ticket 02 DONE: cohort bar folds beyond 7 chips behind +N more | UI.md law 2 (Hick's): HQ had reached 29 simultaneous chips |

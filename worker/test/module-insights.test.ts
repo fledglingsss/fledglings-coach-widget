@@ -90,3 +90,34 @@ describe("module insights", () => {
     expect(outstandingRows(insights)).toEqual([]);
   });
 });
+
+import { trackerOrder, trackerTable, trackerWord } from "../src/lib/module-insights";
+
+describe("tracker grid", () => {
+  const insights = {
+    modules: ["Day 2 Safeguarding", "Day 1 Pay", "Day 3 Online"],
+    learners: [
+      { name: "Amy", email: "a@x", tags: ["CW7"], m: [[0, 100, 5], [1, 100, 9], [2, 40, 3]] as [number, number, number][] },
+      { name: "Ben", email: "b@x", tags: ["CW7"], m: [[1, 100, 4], [0, 0, 0]] as [number, number, number][] },
+      { name: "Cat", email: "c@x", tags: ["CW8"], m: [[1, 60, 2]] as [number, number, number][] },
+    ],
+  };
+  it("orders columns most finished first, as a sequence runs", () => {
+    /* Day 1: 2 finished, Day 2: 1, Day 3: 0 */
+    expect(trackerOrder(insights)).toEqual([1, 0, 2]);
+  });
+  it("orders by the learners shown, so a cohort filter reorders honestly", () => {
+    expect(trackerOrder(insights, [insights.learners[2]!])).toEqual([1]);
+  });
+  it("writes every cell in words, never a bare number", () => {
+    expect(trackerWord(undefined)).toBe("Not enrolled");
+    expect(trackerWord([0, 100, 1])).toBe("Completed");
+    expect(trackerWord([0, 99, 1])).toBe("In progress (99%)");
+    expect(trackerWord([0, 0, 0])).toBe("Not started");
+  });
+  it("builds the spreadsheet with a column per module in tracker order", () => {
+    const t = trackerTable(insights);
+    expect(t[0]).toEqual(["Name", "Email", "Cohort", "Day 1 Pay", "Day 2 Safeguarding", "Day 3 Online"]);
+    expect(t[2]).toEqual(["Ben", "b@x", "CW7", "Completed", "Not started", "Not enrolled"]);
+  });
+});

@@ -53,6 +53,7 @@ import { allPathwayTitles, computePathway, validAnswers } from "./lib/pathway";
 import { COURSE_MAP, courseIdFor, sweepCourseEntries } from "./lib/course-map";
 import {
   accurateUserCourses,
+  addUserToGroup,
   courseTitleMap,
   createUser,
   enrolUserInCourse,
@@ -73,6 +74,7 @@ import {
   listUsersPage,
   lwConfigured,
   lwRequest,
+  removeUserFromGroup,
   schoolHomepage,
   type LwUser,
   type LwUserCourse,
@@ -163,8 +165,16 @@ import { renderDashboardPage } from "./pages-dashboard";
 import {
   buildModuleInsights,
   outstandingRows,
+  trackerTable,
   type ModuleInsights,
 } from "./lib/module-insights";
+import {
+  applyMove,
+  movableGroups,
+  planMove,
+  retag,
+  type StoredGroup,
+} from "./lib/group-moves";
 import {
   markStale,
   parseRoster,
@@ -4880,6 +4890,169 @@ app.get("/dashboard/outstanding.csv", async (c) => {
   } catch (err) {
     console.error("[coach] outstanding export error:", String(err));
     return c.json({ error: "export_failed" }, 500);
+  }
+});
+
+/* The tracker as a spreadsheet: one row per learner, one column per
+ * module in tracker order (most finished first), each cell in words.
+ * ?cohort= narrows to one cohort tag, matching the on-screen filter.
+ * A byte-order mark leads so spreadsheet apps read the UTF-8 right. */
+app.get("/dashboard/tracker.csv", async (c) => {
+  const access = await portalSession(c);
+  if (!access) return c.json({ error: "unauthorised" }, 401);
+  auditInBackground(c, "export", "tracker.csv " + access.label);
+  try {
+    const insights = await moduleInsightsFor(c.env, access.tag);
+    const cohort = (c.req.query("cohort") || "").trim();
+    const learners = cohort
+      ? insights.learners.filter((l) => l.tags.includes(cohort))
+      : insights.learners;
+    const table = trackerTable(insights, learners);
+    const body = "\uFEFF" + table.map((row) => row.map(csvField).join(",")).join("\r\n");
+    const slug = (cohort || access.tag || "all").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    return new Response(body, {
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": `attachment; filename="fledglings-module-tracker-${slug}.csv"`,
+      },
+    });
+  } catch (err) {
+    console.error("[coach] tracker export error:", String(err));
+    return c.json({ error: "export_failed" }, 500);
+  }
+});
+
+/* ------------------------------------------------------------------
+ * Cohort groups: providers move their own learners between their own
+ * user groups (feedback 2026-12-01: "is there any way I can swap
+ * learners between user groups?"). Scope rules live in
+ * lib/group-moves.ts; every move is audited without naming the learner.
+ * ------------------------------------------------------------------ */
+const GROUP_MOVES_PER_DAY = 300;
+/* Moves stay OFF until the founder switches them on (KV
+ * ops:group-moves-on = "1"): every live cohort group carries its
+ * courses as products, and whether the platform keeps a learner's
+ * course enrolments when they leave a group must be confirmed on a test
+ * account before any real learner is moved. ops:group-moves-off still
+ * wins as the emergency stop. */
+async function groupMovesOn(env: Env): Promise<boolean> {
+  if ((await env.RATE_LIMITS.get("ops:group-moves-off")) === "1") return false;
+  return (await env.RATE_LIMITS.get("ops:group-moves-on")) === "1" && lwConfigured(env);
+}
+
+async function groupContext(env: Env, tag: string | null) {
+  const stored = JSON.parse(
+    (await env.RATE_LIMITS.get(GROUPS_KV_KEY)) || "[]",
+  ) as StoredGroup[];
+  const roster = parseRoster(await env.RATE_LIMITS.get(ROSTER_KV_KEY));
+  const entries = (roster?.entries ?? []).filter((e) => e.user.email);
+  const learners = entries.map((e) => ({
+    email: e.user.email!.toLowerCase(),
+    inScope: inScope(e.user.tags ?? [], tag),
+  }));
+  return { stored, roster, entries, movable: movableGroups(stored, learners) };
+}
+
+app.get("/dashboard/groups", async (c) => {
+  const access = await portalSession(c);
+  if (!access) return c.json({ error: "unauthorised" }, 401);
+  try {
+    const { movable } = await groupContext(c.env, access.tag);
+    return c.json({ groups: movable, canMove: await groupMovesOn(c.env) });
+  } catch (err) {
+    console.error("[coach] groups read error:", String(err));
+    return c.json({ error: "groups_failed" }, 500);
+  }
+});
+
+app.post("/dashboard/groups/move", async (c) => {
+  const access = await portalSession(c);
+  if (!access) return c.json({ error: "unauthorised" }, 401);
+  /* Same-site only: the session cookie is SameSite=Lax already; this
+   * also refuses a request that names a different origin. */
+  const origin = c.req.header("Origin");
+  if (origin && origin !== new URL(c.req.url).origin) {
+    return c.json({ error: "origin_forbidden" }, 403);
+  }
+  if (!(await groupMovesOn(c.env))) {
+    return c.json({ error: "moves_off" }, 503);
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { email?: unknown; groupId?: unknown };
+  const email = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+  const groupId = typeof body.groupId === "string" ? body.groupId.trim() : "";
+  if (!email || !groupId) return c.json({ error: "bad_request" }, 400);
+
+  const scopeKey = access.tag ? access.tag.toLowerCase().replace(/[^a-z0-9]+/g, "-") : "all";
+  const dayKey = `groups:moves:${scopeKey}:${new Date().toISOString().slice(0, 10)}`;
+  const today = Number((await c.env.RATE_LIMITS.get(dayKey)) || "0");
+  if (today >= GROUP_MOVES_PER_DAY) return c.json({ error: "daily_limit" }, 429);
+
+  try {
+    const { stored, roster, entries, movable } = await groupContext(c.env, access.tag);
+    const entry = entries.find((e) => e.user.email!.toLowerCase() === email);
+    if (!entry || !inScope(entry.user.tags ?? [], access.tag) || !entry.user.id) {
+      return c.json({ error: "not_your_learner" }, 403);
+    }
+    const plan = planMove(email, groupId, stored, movable);
+    if (!plan.ok) return c.json({ error: plan.reason }, plan.reason === "already_there" ? 409 : 403);
+
+    const titleOf = (id: string) => stored.find((g) => g.id === id)?.title ?? id;
+    /* Join first, then leave: if the join fails nothing has changed,
+     * and a learner is never left in no group at all. */
+    if (plan.add) {
+      const added = await addUserToGroup(c.env, plan.add, entry.user.id);
+      if (!added.ok) {
+        console.error(`[coach] group add failed: HTTP ${added.status}`);
+        return c.json({ error: "platform_add_failed" }, 502);
+      }
+    }
+    const left: string[] = [];
+    const stuck: string[] = [];
+    for (const id of plan.remove) {
+      const removed = await removeUserFromGroup(c.env, id, entry.user.id);
+      if (removed.ok) left.push(id);
+      else stuck.push(id);
+    }
+    await c.env.RATE_LIMITS.put(dayKey, String(today + 1), { expirationTtl: 172_800 });
+
+    /* Mirror the move into our own snapshot so every view shows the
+     * new group now, not after the next roster sweep. */
+    const applied = { add: plan.add, remove: left };
+    await c.env.RATE_LIMITS.put(GROUPS_KV_KEY, JSON.stringify(applyMove(stored, email, applied)));
+    const joinedTitle = plan.add ? titleOf(plan.add) : null;
+    const leftTitles = left.map(titleOf);
+    const newTags = retag(entry.user.tags ?? [], leftTitles, joinedTitle);
+    if (roster) {
+      for (const e of roster.entries) {
+        if (e.user.email && e.user.email.toLowerCase() === email) e.user.tags = newTags;
+      }
+      await c.env.RATE_LIMITS.put(ROSTER_KV_KEY, JSON.stringify(roster));
+    }
+    const patch = JSON.parse(
+      (await c.env.RATE_LIMITS.get(REFLECT_TAGS_PATCH_KEY)) || "{}",
+    ) as Record<string, string[]>;
+    patch[email] = newTags;
+    /* NO TTL: scoping state, never cache (DECISIONS 2026-10-12). */
+    await c.env.RATE_LIMITS.put(REFLECT_TAGS_PATCH_KEY, JSON.stringify(patch));
+    await c.env.RATE_LIMITS.delete(`dash:v13:${scopeKey}`);
+
+    const who = (await hashLearnerId(email)).slice(0, 8);
+    auditInBackground(
+      c,
+      "group-move",
+      `${access.label} learner ${who} to ${joinedTitle ?? titleOf(groupId)}` +
+        (leftTitles.length ? ` from ${leftTitles.join(", ")}` : ""),
+    );
+    return c.json({
+      ok: true,
+      tags: newTags,
+      joined: joinedTitle ?? titleOf(groupId),
+      left: leftTitles,
+      stuck: stuck.map(titleOf),
+    });
+  } catch (err) {
+    console.error("[coach] group move error:", String(err));
+    return c.json({ error: "move_failed" }, 500);
   }
 });
 

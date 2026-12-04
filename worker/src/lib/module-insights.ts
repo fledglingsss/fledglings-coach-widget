@@ -131,3 +131,58 @@ export function outstandingRows(insights: ModuleInsights): OutstandingRow[] {
   }
   return rows;
 }
+
+/* ---------------- tracker: the learner-by-module grid ---------------- */
+
+/** Column order for the tracker grid. Providers run modules in a set
+ * order (day 1, day 2...) and their own trackers read left to right in
+ * that order. The platform does not record the order, but the data
+ * shows it: in a sequence, earlier modules have more learners finished.
+ * So columns run from the most completed to the least, ties A to Z.
+ * Only modules at least one of these learners is enrolled on appear. */
+export function trackerOrder(
+  insights: ModuleInsights,
+  learners: ModuleInsightLearner[] = insights.learners,
+): number[] {
+  const enrolled = new Map<number, number>();
+  const done = new Map<number, number>();
+  for (const learner of learners) {
+    for (const [idx, pct] of learner.m) {
+      enrolled.set(idx, (enrolled.get(idx) ?? 0) + 1);
+      if (pct >= COMPLETE_PCT) done.set(idx, (done.get(idx) ?? 0) + 1);
+    }
+  }
+  return [...enrolled.keys()].sort((a, b) => {
+    const da = done.get(a) ?? 0;
+    const db = done.get(b) ?? 0;
+    return db - da || compareTitles(insights.modules[a]!, insights.modules[b]!);
+  });
+}
+
+/** One tracker cell in words, exactly as the grid shows it. */
+export function trackerWord(cell: ModuleCell | undefined): string {
+  if (!cell) return "Not enrolled";
+  if (cell[1] >= COMPLETE_PCT) return "Completed";
+  if (cell[1] > 0) return `In progress (${cell[1]}%)`;
+  return "Not started";
+}
+
+/** The tracker as spreadsheet rows: a header, then one row per learner
+ * with a column per module in tracker order. */
+export function trackerTable(
+  insights: ModuleInsights,
+  learners: ModuleInsightLearner[] = insights.learners,
+): string[][] {
+  const order = trackerOrder(insights, learners);
+  const header = ["Name", "Email", "Cohort", ...order.map((i) => insights.modules[i]!)];
+  const rows = learners.map((learner) => {
+    const byIdx = new Map(learner.m.map((cell) => [cell[0], cell]));
+    return [
+      learner.name,
+      learner.email,
+      learner.tags.join("; "),
+      ...order.map((i) => trackerWord(byIdx.get(i))),
+    ];
+  });
+  return [header, ...rows];
+}

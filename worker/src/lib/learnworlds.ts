@@ -762,3 +762,35 @@ export async function listGroupMemberEmails(
   }
   return emails;
 }
+
+/** Put a user in a group. The platform takes the user's id or email in
+ * the path; we pass the id. A user already in the group is not an
+ * error worth stopping a move for, so 409 counts as done. */
+export async function addUserToGroup(
+  env: LwEnv,
+  groupId: string,
+  userId: string,
+): Promise<{ ok: true } | { ok: false; status: number }> {
+  const res = await lwRequest(
+    env,
+    "POST",
+    `/user_groups/${encodeURIComponent(groupId)}/users/${encodeURIComponent(userId)}`,
+  );
+  if (res.ok || res.status === 409) return { ok: true };
+  return { ok: false, status: res.status };
+}
+
+/** Take a user out of a group. Not being in it (404) counts as done. */
+export async function removeUserFromGroup(
+  env: LwEnv,
+  groupId: string,
+  userId: string,
+): Promise<{ ok: true } | { ok: false; status: number }> {
+  const res = await lwRequest(
+    env,
+    "DELETE",
+    `/user_groups/${encodeURIComponent(groupId)}/users/${encodeURIComponent(userId)}`,
+  );
+  if (res.ok || res.status === 404) return { ok: true };
+  return { ok: false, status: res.status };
+}
