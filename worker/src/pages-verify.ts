@@ -92,8 +92,14 @@ table(['Check','Result'],[
 /* pulls */
 var p=d.pulls,ro=p.roster;
 var coverageShort=p.reflections.coveredCourses<p.reflections.totalCourses;
-var pullWarn=coverageShort||ro.awaitingFirstFetch>0||p.accountCapacity.seen/p.accountCapacity.max>0.9||(ro.oldestCourseFetchMinutesAgo!==null&&ro.oldestCourseFetchMinutesAgo>ro.fullCycleHours*90);
-out+=card('Data pulls',pullWarn?'WARN':'PASS',
+/* The reflections record. Answers left out of it (store full, or a
+ * unit with more pages than the sweep reads) is a FAIL, never a quiet
+ * line: it went unnoticed once, for weeks. */
+var rs=p.reflectionsStore||{rows:0,max:1,droppedRows:0,unreadResponses:0};
+var storeShort=rs.droppedRows>0||rs.unreadResponses>0;
+var storeNearFull=rs.rows/rs.max>0.8;
+var pullWarn=coverageShort||storeNearFull||ro.awaitingFirstFetch>0||p.accountCapacity.seen/p.accountCapacity.max>0.9||(ro.oldestCourseFetchMinutesAgo!==null&&ro.oldestCourseFetchMinutesAgo>ro.fullCycleHours*90);
+out+=card('Data pulls',storeShort?'FAIL':pullWarn?'WARN':'PASS',
 table(['Pull','State'],[
 ['Learner list sync',ro.listSyncedMinutesAgo===null?'never':ro.listSyncedMinutesAgo+' minutes ago'],
 ['Course data - freshest learner',ro.newestCourseFetchMinutesAgo===null?' - ':ro.newestCourseFetchMinutesAgo+' minutes ago'],
@@ -102,6 +108,9 @@ table(['Pull','State'],[
 ['Learners awaiting their first course pull',ro.awaitingFirstFetch===0?'none ✓':"<b>"+ro.awaitingFirstFetch+"</b>"],
 ['Reflections snapshot',esc(p.reflections.status)+' · '+p.reflections.answersOnRecord+' answers · built '+p.reflections.builtHoursAgo+'h ago'],
 ['Reflections module coverage',p.reflections.coveredCourses+' of '+p.reflections.totalCourses+' modules swept'+(coverageShort?" - <b class='vbad'>rebuilding; fills over the next few hours</b>":' ✓')],
+['Reflections store',rs.rows+' answers of '+rs.max+' it can hold'+
+(storeShort?" - <b class='vbad'>INCOMPLETE: "+rs.droppedRows+" answers did not fit and "+rs.unreadResponses+" responses were on pages not read</b>":
+storeNearFull?" - <b class='vbad'>over 80% full, raise the limit</b>":' ✓ nothing left out')],
 ['Account capacity',p.accountCapacity.seen+' of '+p.accountCapacity.max+' the pull can cover'+(p.accountCapacity.seen/p.accountCapacity.max>0.9?" - <b class='vbad'>raise the page cap soon</b>":'')]]));
 
 /* safeguarding self-test */

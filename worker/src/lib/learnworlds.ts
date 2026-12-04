@@ -421,18 +421,43 @@ export interface LwUserListPage {
   totalItems: number | null;
 }
 
-/** One page of the school's user list (newest first). */
-/** Every user in the school (paged under the hood, capped for
- * Workers subrequest budgets — 5 pages = 500 users). */
-export async function listAllUsers(env: LwEnv, maxPages = 5): Promise<LwUser[]> {
+export const USERS_PER_PAGE = 100;
+/* The most pages one read of the user list will follow: 5,000
+ * accounts. It was 5 pages (500 accounts) with 481 on the platform,
+ * so the next intake would have dropped silently out of the roster,
+ * the engagement tiers and the reflections filter (found on the QA
+ * pass of 2026-12-04). One call a page, well inside a request's
+ * subrequest budget. */
+export const USER_LIST_PAGES_MAX = 50;
+
+/** Every user in the school, paged under the hood. The platform
+ * repeats its last page when asked past the end, so each account is
+ * kept once. If the school ever outgrows the page limit this says so
+ * loudly rather than returning a quietly shorter list. */
+export async function listAllUsers(
+  env: LwEnv,
+  maxPages = USER_LIST_PAGES_MAX,
+): Promise<LwUser[]> {
   const users: LwUser[] = [];
+  const seen = new Set<string>();
   for (let page = 1; page <= maxPages; page++) {
     const res = await listUsersPage(env, page);
-    users.push(...res.users);
+    for (const user of res.users) {
+      if (user.id && seen.has(user.id)) continue;
+      if (user.id) seen.add(user.id);
+      users.push(user);
+    }
     if (page >= res.totalPages || res.users.length === 0) break;
+    if (page === maxPages) {
+      console.error(
+        `[coach] user list TRUNCATED at ${maxPages} pages of ${res.totalPages}: accounts beyond ${users.length} are not being read`,
+      );
+    }
   }
   return users;
 }
+
+/** One page of the school's user list (newest first). */
 
 export async function listUsersPage(
   env: LwEnv,

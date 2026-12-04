@@ -322,7 +322,20 @@ export interface RawReflectionRow {
  * answers ABOUT safeguarding modules no longer fires (2026-10-26). */
 export const SAFEGUARD_SCAN_VERSION = 3;
 export const RAW_ANSWER_MAX_CHARS = 600;
-export const RAW_ROWS_MAX = 20000;
+/* How many answers a snapshot may hold. It was 20,000 and the platform
+ * outgrew it without anyone being told: by December 2026 some 32,500
+ * answers existed and every module swept after the seventh was simply
+ * absent. Stored compactly (lib/reflections-store.ts) 150,000 answers
+ * is roughly 8 MB, well inside one storage value, and any answer that
+ * ever fails to fit is COUNTED (droppedRows) and reported. */
+export const RAW_ROWS_MAX = 150_000;
+/* Pages of responses read for one assessment unit, 20 responses a
+ * page. It was 15 (300 responses) with one unit already at 297; past
+ * the limit responses are not read at all, so not safeguarding-scanned
+ * either. 100 pages is 2,000 responses, and any shortfall is counted
+ * (unreadResponses) and reported. */
+export const RESPONSE_PAGES_MAX = 100;
+export const RESPONSES_PER_PAGE = 20;
 
 /** One learner's written record at a glance:
  * [email, answers on record, newest answer time in epoch seconds]. */
@@ -426,6 +439,17 @@ export interface ReflectionsState {
   preRespondents: string[];
   postRespondents: string[];
   builtAt: string;
+  /** Answers read but not stored because the store was full. Anything
+   * above zero is surfaced to the founder console and the dashboard:
+   * a full store must never again pass silently. */
+  droppedRows?: number;
+  /** Responses the platform reported on pages beyond the per-unit
+   * page limit, so never read (and never safeguarding-scanned). */
+  unreadResponses?: number;
+  /** Which version of the store wrote this snapshot (see
+   * lib/reflections-store.ts). Absent on older snapshots, which marks
+   * them due for a rebuild. */
+  storeVersion?: number;
 }
 
 export function emptyState(totalCourses: number, now: Date): ReflectionsState {

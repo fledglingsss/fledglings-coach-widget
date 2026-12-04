@@ -76,6 +76,8 @@ import {
   lwRequest,
   removeUserFromGroup,
   schoolHomepage,
+  USER_LIST_PAGES_MAX,
+  USERS_PER_PAGE,
   type LwUser,
   type LwUserCourse,
 } from "./lib/learnworlds";
@@ -96,6 +98,8 @@ import {
   moduleShift,
   parseResponse,
   RAW_ROWS_MAX,
+  RESPONSE_PAGES_MAX,
+  RESPONSES_PER_PAGE,
   rawRows,
   SAFEGUARD_SCAN_VERSION,
   scanForSafeguarding,
@@ -176,6 +180,14 @@ import {
   type StoredGroup,
 } from "./lib/group-moves";
 import { trackerWorkbook } from "./lib/tracker-xlsx";
+import {
+  appendWithinLimit,
+  metaOf,
+  parseReflections,
+  REFLECTIONS_STORE_VERSION,
+  serialiseReflections,
+  type ReflectionsMeta,
+} from "./lib/reflections-store";
 import { cohortLabels } from "./lib/cohort-label";
 import {
   markStale,
@@ -2551,7 +2563,35 @@ const LW_SUPPORT_ASK =
   "Please enable the Assessments & Forms API endpoints for our school so we can read learner " +
   "assessment responses. Thanks!";
 
+const RECENT_ANSWERS_SHIPPED = 200;
+const LOW_SCORES_SHIPPED_MAX = 5000;
+const MODULES_PER_LEARNER_SHIPPED = 60;
+
 const REFLECT_BUILD_KEY = `${REFLECT_KV_KEY}:building`;
+/* A few facts about the completed snapshot (when it was built, how
+ * many answers, any shortfall), under their own small key so a job
+ * that only needs the date never parses the whole record. Written
+ * when a build swaps in; removed when the next build starts. */
+const REFLECT_META_KEY = `${REFLECT_KV_KEY}:meta`;
+
+async function reflectionsMeta(env: Env): Promise<ReflectionsMeta | null> {
+  const raw = await env.RATE_LIMITS.get(REFLECT_META_KEY);
+  if (raw) {
+    try {
+      return JSON.parse(raw) as ReflectionsMeta;
+    } catch {
+      /* fall through to the snapshot itself */
+    }
+  }
+  const main = parseReflections(await env.RATE_LIMITS.get(REFLECT_KV_KEY));
+  return main ? metaOf(main) : null;
+}
+
+/** How long ago the completed snapshot was built; Infinity if never. */
+async function reflectionsAgeMs(env: Env): Promise<number> {
+  const meta = await reflectionsMeta(env);
+  return meta ? Date.now() - new Date(meta.builtAt).getTime() : Infinity;
+}
 
 /* Double-buffered: the main key only ever holds COMPLETED snapshots
  * (served to every reader), rebuilds accumulate in the side key and
@@ -2566,9 +2606,7 @@ async function advanceReflections(
   maxAgeMs: number = REFLECT_MAX_AGE_MS,
 ): Promise<ReflectionsState> {
   const now = new Date();
-  const main: ReflectionsState | null = JSON.parse(
-    (await env.RATE_LIMITS.get(REFLECT_KV_KEY)) || "null",
-  );
+  const main = parseReflections(await env.RATE_LIMITS.get(REFLECT_KV_KEY));
   const mainFresh =
     main !== null &&
     main.status === "ready" &&
@@ -2579,19 +2617,28 @@ async function advanceReflections(
     main.courseList !== undefined &&
     main.assessmentScores !== undefined &&
     main.patternsVersion === SAFEGUARD_SCAN_VERSION &&
+    /* A snapshot from before the compact store was cut off at 20,000
+     * answers: rebuild it rather than keep serving a partial record. */
+    main.storeVersion === REFLECTIONS_STORE_VERSION &&
     now.getTime() - new Date(main.builtAt).getTime() <= maxAgeMs;
   if (mainFresh) return main!;
 
-  let state: ReflectionsState | null = JSON.parse(
-    (await env.RATE_LIMITS.get(REFLECT_BUILD_KEY)) || "null",
-  );
+  let state = parseReflections(await env.RATE_LIMITS.get(REFLECT_BUILD_KEY));
   if (
     state === null ||
     state.status === "ready" || // finished builds live in main
     state.responses === undefined ||
-    state.courseList === undefined
+    state.courseList === undefined ||
+    state.storeVersion !== REFLECTIONS_STORE_VERSION
   ) {
     state = emptyState(0, now);
+    state.storeVersion = REFLECTIONS_STORE_VERSION;
+    state.droppedRows = 0;
+    state.unreadResponses = 0;
+    /* A rebuild has begun, so the small "when was it built" record no
+     * longer speaks for what is coming: remove it until this build
+     * swaps in, and freshness checks fall back to the snapshot itself. */
+    await env.RATE_LIMITS.delete(REFLECT_META_KEY);
   }
 
   let calls = 0;
@@ -2624,7 +2671,7 @@ async function advanceReflections(
     (state.learnerEmails ?? []).length === 0
   ) {
     try {
-      const users = await listAllUsers(env, 5);
+      const users = await listAllUsers(env);
       calls += Math.max(1, Math.ceil(users.length / 100));
       for (const u of users) {
         if (u.email) state.userTags[u.email.toLowerCase()] = u.tags ?? [];
@@ -2664,6 +2711,9 @@ async function advanceReflections(
       const courseRows: RawReflectionRow[] = [];
       const courseFlags: SafeguardingFlag[] = [];
       const courseScores: AssessmentScore[] = [];
+      /* responses on pages beyond the per-unit limit: counted, never
+       * silently skipped */
+      let courseUnread = 0;
       for (const u of units) {
         if (state.responsesEnabled === false) break;
         if (u.type !== "assessmentV2") continue;
@@ -2693,7 +2743,11 @@ async function advanceReflections(
                 });
               }
             }
-            if (sPage >= res.totalPages || sPage >= 15) break;
+            if (sPage >= res.totalPages) break;
+            if (sPage >= RESPONSE_PAGES_MAX) {
+              courseUnread += (res.totalPages - sPage) * RESPONSES_PER_PAGE;
+              break;
+            }
             sPage++;
           }
           continue;
@@ -2732,19 +2786,23 @@ async function advanceReflections(
               kind === "pre" ? state.preRespondents : state.postRespondents;
             if (parsed.email && !bucket.includes(parsed.email)) bucket.push(parsed.email);
           }
-          /* Fixed 20/page; fifteen pages covers 300 responses per unit -
-           * whole-cohort modules passed 100 respondents (2026-09-26). */
-          if (page >= res.totalPages || page >= 15) break;
+          /* Fixed 20/page. The limit was fifteen pages (300 responses)
+           * and one unit had reached 297; beyond it responses are not
+           * read at all, so anything left over is counted and reported. */
+          if (page >= res.totalPages) break;
+          if (page >= RESPONSE_PAGES_MAX) {
+            courseUnread += (res.totalPages - page) * RESPONSES_PER_PAGE;
+            break;
+          }
           page++;
         }
       }
       if (pre.length > 0 || post.length > 0) {
         state.shifts.push(moduleShift(courseId, courseTitle, pre, post));
       }
-      for (const row of courseRows) {
-        if (state.responses.length >= RAW_ROWS_MAX) break;
-        state.responses.push(row);
-      }
+      state.droppedRows =
+        (state.droppedRows ?? 0) + appendWithinLimit(state.responses, courseRows, RAW_ROWS_MAX);
+      state.unreadResponses = (state.unreadResponses ?? 0) + courseUnread;
       state.flags.push(...courseFlags);
       state.assessmentScores = state.assessmentScores ?? [];
       for (const sc of courseScores) {
@@ -2777,8 +2835,9 @@ async function advanceReflections(
        * different course without this (found live, 2026-10-13). */
       if (main && main.responses !== undefined) {
         const carried = main.responses.filter((r) => r.courseTitle === courseTitle);
-        for (const row of carried) {
-          if (state.responses.length >= RAW_ROWS_MAX) break;
+        const carriedRoom = Math.max(0, RAW_ROWS_MAX - state.responses.length);
+        state.droppedRows = (state.droppedRows ?? 0) + Math.max(0, carried.length - carriedRoom);
+        for (const row of carried.slice(0, carriedRoom)) {
           state.responses.push(row);
           const bucket =
             row.kind === "pre"
@@ -2813,11 +2872,21 @@ async function advanceReflections(
   if (state.status === "ready") {
     /* Swap the completed build in; no TTL - the snapshot must outlive
      * any rebuild cadence, and daily rebuilds replace it anyway. */
-    await env.RATE_LIMITS.put(REFLECT_KV_KEY, JSON.stringify(state));
+    await env.RATE_LIMITS.put(REFLECT_KV_KEY, serialiseReflections(state));
+    await env.RATE_LIMITS.put(REFLECT_META_KEY, JSON.stringify(metaOf(state)));
     await env.RATE_LIMITS.put(REFLECT_BUILD_KEY, "", { expirationTtl: 60 });
+    const meta = metaOf(state);
+    if (meta.droppedRows > 0 || meta.unreadResponses > 0) {
+      console.error(
+        `[coach] reflections snapshot is INCOMPLETE: ${meta.droppedRows} answers did not fit the store, ` +
+          `${meta.unreadResponses} responses were on pages not read (stored ${meta.rows})`,
+      );
+    } else {
+      console.log(`[coach] kind=reflections-built rows=${meta.rows}`);
+    }
   } else {
     /* 6h TTL: a stuck partial build restarts rather than lingering. */
-    await env.RATE_LIMITS.put(REFLECT_BUILD_KEY, JSON.stringify(state), {
+    await env.RATE_LIMITS.put(REFLECT_BUILD_KEY, serialiseReflections(state), {
       expirationTtl: 6 * 3600,
     });
   }
@@ -2901,11 +2970,13 @@ app.get("/portal/reflections", async (c) => {
       flags,
       preCount,
       postCount,
-      /* Newest raw answers inline; the full set ships as CSV. */
+      /* Newest raw answers inline; the full set ships as CSV. Enough
+       * of them that a small cohort picked on the page still finds its
+       * own in the sample (40 left small cohorts reading "none yet"). */
       recent: recent
         .slice()
         .sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0))
-        .slice(0, 40),
+        .slice(0, RECENT_ANSWERS_SHIPPED),
       rawCount: recent.length,
       /* Who has written what, for the By-learner list: counts only -
        * a learner's actual answers are fetched when they are opened. */
@@ -2927,12 +2998,22 @@ app.get("/portal/reflections", async (c) => {
           : (state.assessmentScores ?? []);
         return {
           thresholdPct: 60,
-          flagged: lowScoreRows(scores, 60).slice(0, 60),
+          /* Every low score, not the first sixty: the page counts
+           * them and filters them by cohort, and a count that stops at
+           * 60 is a wrong count. It pages them twelve at a time. */
+          flagged: lowScoreRows(scores, 60).slice(0, LOW_SCORES_SHIPPED_MAX),
           units: unitScoreAverages(scores),
         };
       })(),
       scoped: access.tag,
       builtAt: state.builtAt,
+      /* Honesty about a partial record: answers that did not fit the
+       * store, and responses on pages the sweep did not read. Both are
+       * zero in normal running; the page says so plainly if not. */
+      shortfall: {
+        droppedRows: state.droppedRows ?? 0,
+        unreadResponses: state.unreadResponses ?? 0,
+      },
     });
   } catch (err) {
     console.error("[coach] reflections error:", String(err));
@@ -4562,7 +4643,10 @@ async function dashboardRows(env: Env, tag: string | null): Promise<{
           .sort((a, b) =>
             (a.done ? 2 : a.p > 0 ? 0 : 1) - (b.done ? 2 : b.p > 0 ? 0 : 1) || b.p - a.p,
           )
-          .slice(0, 12),
+          /* Was 12, which dropped a learner's completed modules first
+           * and made the module charts undercount anyone enrolled on
+           * more; 60 is past the whole catalogue. */
+          .slice(0, MODULES_PER_LEARNER_SHIPPED),
       },
       engagement: {
         /* A learner the cached tier report has not met yet still gets
@@ -4660,17 +4744,11 @@ app.post("/dashboard/refresh/step", async (c) => {
      * "refresh" means today's answers too. Each press-step advances
      * the forced rebuild one budgeted sweep; readers keep the last
      * complete snapshot until the new one swaps in whole. */
-    const reflectAge = async () => {
-      const main = JSON.parse(
-        (await c.env.RATE_LIMITS.get(REFLECT_KV_KEY)) || "null",
-      ) as ReflectionsState | null;
-      return main ? Date.now() - new Date(main.builtAt).getTime() : Infinity;
-    };
-    if ((await reflectAge()) > REFLECT_FORCE_AGE_MS && step < 27) {
+    if ((await reflectionsAgeMs(c.env)) > REFLECT_FORCE_AGE_MS && step < 27) {
       if (!(await dispatchJob(c.env, "reflect", { force: true }))) {
         return c.json({ ok: false, retryable: true, phase: "reflections", fresh: total - stale, total });
       }
-      if ((await reflectAge()) > REFLECT_FORCE_AGE_MS) {
+      if ((await reflectionsAgeMs(c.env)) > REFLECT_FORCE_AGE_MS) {
         return c.json({ ok: true, done: false, phase: "reflections", fresh: total - stale, total });
       }
     }
@@ -5795,7 +5873,7 @@ app.get("/ops/user", async (c) => {
 app.get("/ops/roles", async (c) => {
   if (!(await opsSession(c))) return c.json({ error: "unauthorised" }, 401);
   try {
-    const users = await listAllUsers(c.env, 5);
+    const users = await listAllUsers(c.env);
     const counts: Record<string, number> = {};
     const nonUsers: Array<{ email: string; level: string; flags: string }> = [];
     for (const u of users) {
@@ -5925,7 +6003,7 @@ app.get("/ops/verify.json", async (c) => {
   if (!(await opsSession(c))) return c.json({ error: "unauthorised" }, 401);
   try {
     const now = Date.now();
-    const users = await listAllUsers(c.env, 5);
+    const users = await listAllUsers(c.env);
 
     /* ---- platform roles, straight from the source ---- */
     const roleCounts: Record<string, number> = {};
@@ -6060,7 +6138,15 @@ app.get("/ops/verify.json", async (c) => {
         coveredCourses: reflect.coverage.length,
         totalCourses: reflect.totalCourses,
       },
-      accountCapacity: { seen: users.length, max: 500 },
+      accountCapacity: { seen: users.length, max: USER_LIST_PAGES_MAX * USERS_PER_PAGE },
+      /* the reflections record: how full it is and whether anything
+       * was left out of it */
+      reflectionsStore: {
+        rows: (reflect.responses ?? []).length,
+        max: RAW_ROWS_MAX,
+        droppedRows: reflect.droppedRows ?? 0,
+        unreadResponses: reflect.unreadResponses ?? 0,
+      },
       webhooksSigned: Boolean(c.env.LW_WEBHOOK_SIGNATURE),
     };
 
@@ -6133,7 +6219,9 @@ app.get("/ops/status", async (c) => {
   const age = (iso: string | null): string | null =>
     iso ? `${Math.round((Date.now() - new Date(iso).getTime()) / 60000)} min ago` : null;
   const riskRaw = await kv.get(RISK_CACHE_KEY);
-  const reflectRaw = await kv.get(REFLECT_KV_KEY);
+  /* the small record beside the snapshot answers "is it built" without
+   * parsing megabytes of answers for one word */
+  const reflectMeta = await reflectionsMeta(c.env);
   return c.json({
     coachKilled: (await kv.get("ops:coach-disabled")) === "true",
     envKilled: (c.env.COACH_DISABLED || "false").toLowerCase() === "true",
@@ -6142,9 +6230,7 @@ app.get("/ops/status", async (c) => {
     webhooks: Boolean(c.env.LW_WEBHOOK_SIGNATURE),
     lastWebhook: age(await kv.get(HOOK_SEEN_KV_KEY)),
     riskBuilt: age(riskRaw ? (JSON.parse(riskRaw) as RiskReport).summary.assessedAt : null),
-    reflectStatus: reflectRaw
-      ? (JSON.parse(reflectRaw) as ReflectionsState).status
-      : "not built",
+    reflectStatus: reflectMeta ? "ready" : "not built",
     codes,
   });
 });
@@ -6632,7 +6718,7 @@ async function storedGroupOverlay(env: Env): Promise<Map<string, string[]>> {
 async function rosterTick(env: Env, withGroups = true): Promise<void> {
   const staff = await getStaffTags(env);
   const excluded = await getExcludedEmails(env);
-  const users = (await listAllUsers(env, 5))
+  const users = (await listAllUsers(env))
     .filter(isLearner)
     .filter((u) => !isStaffTagged(u.tags, staff))
     .filter((u) => !isExcludedEmail(u.email, excluded));
@@ -6643,24 +6729,26 @@ async function rosterTick(env: Env, withGroups = true): Promise<void> {
     const overlay = withGroups
       ? await fetchGroupOverlay(env)
       : await storedGroupOverlay(env);
-    const patch = JSON.parse(
-      (await env.RATE_LIMITS.get(REFLECT_TAGS_PATCH_KEY)) || "{}",
-    ) as Record<string, string[]>;
+    /* Built from scratch for every learner on the roster, never
+     * merged into the last one. Merging meant a learner who left a
+     * provider's group kept that provider's scope here for good: the
+     * roster views dropped them while their reflections, flags and
+     * exports stayed visible to the provider they had left (found by
+     * the security review, 2026-12-04). */
+    const patch: Record<string, string[]> = {};
     for (const u of users) {
-      const extra = overlay.get((u.email ?? "").toLowerCase());
-      if (!extra) continue;
-      u.tags = [...new Set([...(u.tags ?? []), ...extra])];
+      if (!u.email) continue;
+      const extra = overlay.get(u.email.toLowerCase());
+      if (extra) u.tags = [...new Set([...(u.tags ?? []), ...extra])];
       /* The patch keeps profile and reflection scope checks in step
-       * with the overlay immediately, ahead of any sweep rebuild. */
-      patch[u.email!.toLowerCase()] = u.tags;
+       * with the platform immediately, ahead of any sweep rebuild. */
+      patch[u.email.toLowerCase()] = u.tags ?? [];
     }
     /* NO TTL: this map IS a scoped provider's reflection scoping, and
-     * under the weekly refresh cadence nothing rewrites it for six
-     * days - a 24h expiry here silently zeroed Swift's entire
-     * Self-Reflections page and CSV every Tuesday until someone
-     * pressed Refresh (found live, 2026-10-12). Every full roster
-     * slice rewrites it wholesale, so it can never grow stale by more
-     * than one refresh. */
+     * a 24h expiry here once silently zeroed Swift's entire
+     * Self-Reflections page and CSV until someone pressed Refresh
+     * (found live, 2026-10-12). Every roster slice rewrites it whole,
+     * so it is never staler than one refresh. */
     await env.RATE_LIMITS.put(REFLECT_TAGS_PATCH_KEY, JSON.stringify(patch));
   } catch (err) {
     console.error("[coach] group overlay failed:", String(err));
@@ -6770,10 +6858,7 @@ app.post("/internal/job", async (c) => {
       await dispatchJob(c.env, "roster_cycle");
       for (let steps = 0; steps < 14; steps++) {
         if (!(await dispatchJob(c.env, "reflect", { force: true }))) break;
-        const main = JSON.parse(
-          (await c.env.RATE_LIMITS.get(REFLECT_KV_KEY)) || "null",
-        ) as ReflectionsState | null;
-        if (main && Date.now() - new Date(main.builtAt).getTime() < 2 * 3_600_000) break;
+        if ((await reflectionsAgeMs(c.env)) < REFLECT_FORCE_AGE_MS) break;
       }
       await getRiskReport(c.env, true).catch((err) =>
         console.error("[coach] weekly risk refresh failed:", String(err)),
@@ -6819,13 +6904,9 @@ app.post("/internal/job", async (c) => {
  * last COMPLETE snapshot even during a rebuild; only before the very
  * first build finishes does it show the in-progress state. */
 async function readReflections(env: Env): Promise<ReflectionsState> {
-  const state = JSON.parse(
-    (await env.RATE_LIMITS.get(REFLECT_KV_KEY)) || "null",
-  ) as ReflectionsState | null;
+  const state = parseReflections(await env.RATE_LIMITS.get(REFLECT_KV_KEY));
   if (state && state.responses !== undefined) return state;
-  const building = JSON.parse(
-    (await env.RATE_LIMITS.get(REFLECT_BUILD_KEY)) || "null",
-  ) as ReflectionsState | null;
+  const building = parseReflections(await env.RATE_LIMITS.get(REFLECT_BUILD_KEY));
   if (building && building.responses !== undefined) return building;
   const courseCount = sweepCourseEntries().length;
   return emptyState(courseCount, new Date());

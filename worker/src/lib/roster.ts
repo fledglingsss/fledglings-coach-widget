@@ -12,9 +12,12 @@
 import type { LwUser, LwUserCourse } from "./learnworlds";
 
 export interface RosterEntry {
+  /* `created` rides along so a learner the tier report has not met
+   * yet still gets their first-week grace: without it every brand-new
+   * account read as "no tier" on the dashboard until the next rebuild. */
   user: Pick<
     LwUser,
-    "id" | "email" | "first_name" | "last_name" | "username" | "tags"
+    "id" | "email" | "first_name" | "last_name" | "username" | "tags" | "created"
   >;
   courses: LwUserCourse[];
   /** Epoch ms of the last successful course fetch; 0 = marked stale. */
@@ -70,6 +73,7 @@ export function reconcileRoster(
         last_name: u.last_name,
         username: u.username,
         tags: u.tags,
+        created: u.created,
       },
       courses: prev?.courses ?? [],
       fetchedAt: prev?.fetchedAt ?? 0,

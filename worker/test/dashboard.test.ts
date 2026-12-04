@@ -25,6 +25,7 @@ vi.mock("../src/lib/learnworlds", async (importOriginal) => {
 import worker, { app, type Env } from "../src/index";
 import { hashLearnerId } from "../src/lib/rate-limit";
 import { signPayload } from "../src/lib/sign";
+import { parseReflections } from "../src/lib/reflections-store";
 import { mintIdentityToken } from "../src/lib/identity";
 import { accurateUserCourses, addUserToGroup, getAssessmentResponses, getCourseContents, getUserByEmail, listAllUsers, listUsersPage, removeUserFromGroup } from "../src/lib/learnworlds";
 
@@ -862,6 +863,56 @@ describe("role-based learner filter", () => {
   });
 });
 
+describe("reflection scoping follows the platform when a learner leaves a group", () => {
+  it("rebuilds the scoping record from the roster, dropping anyone and any group no longer current", async () => {
+    const env = makeEnv();
+    /* The record as an earlier refresh left it: Amy was in the Swift
+     * intake group, and Gone was still a learner. */
+    await env.RATE_LIMITS.put(
+      "portal:reflect:tags-patch",
+      JSON.stringify({
+        "amy@swift.test": ["Swift Learners", "Swift Intake (09/26)"],
+        "gone@swift.test": ["Swift Learners", "Swift Intake (09/26)"],
+      }),
+    );
+    /* Today: Amy has left the group, Ben has joined it, Gone has left
+     * the platform. */
+    await env.RATE_LIMITS.put(
+      "groups:v1",
+      JSON.stringify([{ id: "g1", title: "Swift Intake (09/26)", members: ["ben@swift.test"] }]),
+    );
+    const learner = (id: string, email: string, tags: string[]) => ({
+      id, email, tags, role: { level: "user", name: "User" }, created: NOW - 60 * 86_400,
+    });
+    listAllMock.mockResolvedValue([
+      learner("u1", "Amy@Swift.test", ["Other Tag"]),
+      learner("u2", "ben@swift.test", ["Swift Learners"]),
+    ] as never);
+    coursesMock.mockResolvedValue([] as never);
+
+    /* a later slice of a roster cycle: it reuses the stored groups */
+    const res = await app.request(
+      new Request("http://coach.test/internal/job", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Job-Sig": await signPayload(SECRET, "internal-job:v1") },
+        body: JSON.stringify({ job: "roster", depth: 1 }),
+      }),
+      undefined, env,
+    );
+    expect(res.status).toBe(200);
+    const patch = JSON.parse(env.RATE_LIMITS.store.get("portal:reflect:tags-patch")!) as Record<string, string[]>;
+    /* Amy keeps only what the platform says today: no stale group, so
+     * the provider she left can no longer read her reflections. */
+    expect(patch["amy@swift.test"]).toEqual(["Other Tag"]);
+    expect(patch["ben@swift.test"]).toEqual(["Swift Learners", "Swift Intake (09/26)"]);
+    expect(patch["gone@swift.test"]).toBeUndefined();
+    /* and the roster remembers when each account was created, which
+     * the first-week grace on the dashboard depends on */
+    const roster = JSON.parse(env.RATE_LIMITS.store.get("roster:v1")!) as { entries: Array<{ user: { created?: number } }> };
+    expect(roster.entries.every((e) => typeof e.user.created === "number")).toBe(true);
+  });
+});
+
 describe("reflections sweep learner filter", () => {
   it("keeps staff and platform test-account answers out of the built snapshot", async () => {
     const env = makeEnv();
@@ -927,13 +978,16 @@ describe("reflections sweep learner filter", () => {
 
     const raw = env.RATE_LIMITS.store.get("portal:reflect:v4");
     expect(raw).toBeTruthy();
-    const state = JSON.parse(raw!) as {
-      status: string;
-      learnerEmails: string[];
-      responses: Array<{ email: string }>;
-      preRespondents: string[];
-    };
+    /* read as every real reader does: the stored form is compact */
+    const state = parseReflections(raw!)!;
     expect(state.status).toBe("ready");
+    /* a build records which store wrote it and any shortfall, and
+     * leaves the small "when was it built" record beside it */
+    expect(state.storeVersion).toBe(2);
+    expect(state.droppedRows).toBe(0);
+    expect(state.unreadResponses).toBe(0);
+    const meta = JSON.parse(env.RATE_LIMITS.store.get("portal:reflect:v4:meta")!) as { rows: number; droppedRows: number };
+    expect(meta).toMatchObject({ rows: state.responses.length, droppedRows: 0 });
     expect(state.learnerEmails).toContain("amy@swift.test");
     expect(state.learnerEmails).not.toContain("support@vendor.test");
     const emails = state.responses.map((r) => r.email);
