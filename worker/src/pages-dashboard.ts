@@ -135,7 +135,7 @@ export function renderDashboardPage(): string {
     "<label class='sr-only' for='mi-module'>Show one module</label>" +
     "<select id='mi-module' class='dselect'><option value=''>All modules</option></select>" +
     "<a class='dbtn ghost' id='mi-csv' href='/dashboard/outstanding.csv'>⬇ Unfinished modules CSV</a>" +
-    "<a class='dbtn ghost' id='trk-csv' href='/dashboard/tracker.csv' hidden>⬇ Download tracker (Excel)</a></div>" +
+    "<a class='dbtn ghost' id='trk-csv' href='/dashboard/tracker.xlsx' hidden>⬇ Download tracker (Excel)</a></div>" +
     "<div class='chips' id='mi-mode' role='group' aria-label='How to show the modules' style='margin-bottom:8px'>" +
     "<button type='button' class='chip on' data-mm='list' aria-pressed='true'>By learner</button>" +
     "<button type='button' class='chip' data-mm='grid' aria-pressed='false'>Tracker</button></div>" +
@@ -757,21 +757,25 @@ ch.addEventListener('click',function(){miFilter=ch.dataset.mi;if(MI)renderModule
 $('mi-module').addEventListener('change',function(){miModule=this.value;miOpen={};if(MI)renderModuleInsights();});
 document.querySelectorAll('#mi-mode .chip').forEach(function(ch){
 ch.addEventListener('click',function(){miMode=ch.dataset.mm;if(MI)renderModuleInsights();});});
-/* Tracker: columns in the order modules are taken. The platform does
- * not store that order, but in a sequence earlier modules have more
- * learners finished, so columns run most finished first (ties A to Z).
+/* Tracker: columns in programme order. Titles that start "Day 3",
+ * "Week 2" or "Month 4" run in that order (days, then weeks, then
+ * months); any other module follows, most finished first (ties A to Z).
  * Mirrors trackerOrder in lib/module-insights.ts. */
+function trkStep(t){var m=/^\s*(day|week|month)\s*(\d+)/i.exec(t);if(!m)return null;
+var u=m[1].toLowerCase();return [u==='day'?0:u==='week'?1:2,Number(m[2])];}
 function trkOrder(learners){var en={},dn={};
 learners.forEach(function(l){l.m.forEach(function(c){en[c[0]]=(en[c[0]]||0)+1;if(c[1]>=100)dn[c[0]]=(dn[c[0]]||0)+1;});});
-return Object.keys(en).map(Number).sort(function(a,b){return (dn[b]||0)-(dn[a]||0)||
-MI.modules[a].localeCompare(MI.modules[b],'en-GB',{numeric:true,sensitivity:'base'});});}
+return Object.keys(en).map(Number).sort(function(a,b){var ta=MI.modules[a],tb=MI.modules[b],sa=trkStep(ta),sb=trkStep(tb);
+var az=ta.localeCompare(tb,'en-GB',{numeric:true,sensitivity:'base'});
+if(sa&&sb)return sa[0]-sb[0]||sa[1]-sb[1]||az;if(sa||sb)return sa?-1:1;
+return (dn[b]||0)-(dn[a]||0)||az;});}
 /* a learner's cohort for sorting and the Cohort column: their tags
  * minus the scope's own tag, which every learner here carries */
 function trkCohort(l){return l.tags.filter(function(t){return t!==DATA.scopedTag}).join(', ');}
 function renderTracker(learners,nAll){
 var order=trkOrder(learners);
 var q=cohortFilter?'?cohort='+encodeURIComponent(cohortFilter):'';
-$('trk-csv').setAttribute('href','/dashboard/tracker.csv'+q);
+$('trk-csv').setAttribute('href','/dashboard/tracker.xlsx'+q);
 learners=learners.slice().sort(function(a,b){var ca=trkCohort(a),cb=trkCohort(b);
 return ca.localeCompare(cb,'en-GB',{numeric:true})||a.name.localeCompare(b.name);});
 var sig=miFilter+'|'+(cohortFilter||'');

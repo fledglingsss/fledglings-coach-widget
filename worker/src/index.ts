@@ -175,6 +175,7 @@ import {
   retag,
   type StoredGroup,
 } from "./lib/group-moves";
+import { trackerWorkbook } from "./lib/tracker-xlsx";
 import {
   markStale,
   parseRoster,
@@ -4907,7 +4908,7 @@ app.get("/dashboard/tracker.csv", async (c) => {
     const learners = cohort
       ? insights.learners.filter((l) => l.tags.includes(cohort))
       : insights.learners;
-    const table = trackerTable(insights, learners);
+    const table = trackerTable(insights, learners, access.tag);
     const body = "\uFEFF" + table.map((row) => row.map(csvField).join(",")).join("\r\n");
     const slug = (cohort || access.tag || "all").toLowerCase().replace(/[^a-z0-9]+/g, "-");
     return new Response(body, {
@@ -4918,6 +4919,37 @@ app.get("/dashboard/tracker.csv", async (c) => {
     });
   } catch (err) {
     console.error("[coach] tracker export error:", String(err));
+    return c.json({ error: "export_failed" }, 500);
+  }
+});
+
+app.get("/dashboard/tracker.xlsx", async (c) => {
+  const access = await portalSession(c);
+  if (!access) return c.json({ error: "unauthorised" }, 401);
+  auditInBackground(c, "export", "tracker.xlsx " + access.label);
+  try {
+    const insights = await moduleInsightsFor(c.env, access.tag);
+    const cohort = (c.req.query("cohort") || "").trim();
+    const learners = cohort
+      ? insights.learners.filter((l) => l.tags.includes(cohort))
+      : insights.learners;
+    const today = new Date().toLocaleDateString("en-GB", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+      timeZone: "Europe/London",
+    });
+    const bytes = trackerWorkbook(insights, learners, access.tag, today);
+    const slug = (cohort || access.tag || "all").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    return new Response(bytes, {
+      headers: {
+        "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Content-Disposition": `attachment; filename="fledglings-module-tracker-${slug}.xlsx"`,
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch (err) {
+    console.error("[coach] tracker workbook error:", String(err));
     return c.json({ error: "export_failed" }, 500);
   }
 });

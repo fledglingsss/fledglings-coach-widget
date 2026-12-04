@@ -91,7 +91,9 @@ describe("module insights", () => {
   });
 });
 
-import { trackerOrder, trackerTable, trackerWord } from "../src/lib/module-insights";
+import { cohortTagsOf, trackerOrder, trackerStatuses, trackerTable, trackerWord } from "../src/lib/module-insights";
+import { trackerWorkbook } from "../src/lib/tracker-xlsx";
+import { columnName, crc32 } from "../src/lib/xlsx";
 
 describe("tracker grid", () => {
   const insights = {
@@ -106,6 +108,17 @@ describe("tracker grid", () => {
     /* Day 1: 2 finished, Day 2: 1, Day 3: 0 */
     expect(trackerOrder(insights)).toEqual([1, 0, 2]);
   });
+  it("puts days, weeks and months in programme order even when fewer have finished Day 1", () => {
+    const prog = {
+      modules: ["Month 3: Pressure", "Day 2: Safe", "Week 1: Intro", "Day 10: Last", "Day 1: Pay", "Careers bonus"],
+      learners: [
+        { name: "A", email: "a@x", tags: [], m: [[0, 100, 1], [1, 100, 1], [2, 100, 1], [3, 100, 1], [4, 0, 0], [5, 100, 1]] as [number, number, number][] },
+      ],
+    };
+    expect(trackerOrder(prog).map((i) => prog.modules[i])).toEqual([
+      "Day 1: Pay", "Day 2: Safe", "Day 10: Last", "Week 1: Intro", "Month 3: Pressure", "Careers bonus",
+    ]);
+  });
   it("orders by the learners shown, so a cohort filter reorders honestly", () => {
     expect(trackerOrder(insights, [insights.learners[2]!])).toEqual([1]);
   });
@@ -118,6 +131,82 @@ describe("tracker grid", () => {
   it("builds the spreadsheet with a column per module in tracker order", () => {
     const t = trackerTable(insights);
     expect(t[0]).toEqual(["Name", "Email", "Cohort", "Day 1 Pay", "Day 2 Safeguarding", "Day 3 Online"]);
-    expect(t[2]).toEqual(["Ben", "b@x", "CW7", "Completed", "Not started", "Not enrolled"]);
+    expect(t[2]).toEqual(["Ben", "b@x", "CW7", "Completed", "Outstanding", "Not enrolled"]);
+  });
+  it("marks a module Outstanding once a later one is finished", () => {
+    const solo = {
+      modules: ["A", "B", "C"],
+      learners: [
+        { name: "Dee", email: "d@x", tags: ["Swift", "CW9"], m: [[0, 100, 1], [1, 50, 1], [2, 100, 1]] as [number, number, number][] },
+        { name: "Eve", email: "e@x", tags: ["Swift", "CW9"], m: [[0, 100, 1], [1, 100, 1], [2, 0, 0]] as [number, number, number][] },
+      ],
+    };
+    const s = trackerStatuses(solo, solo.learners, [0, 1, 2], "Swift");
+    expect(s.get("d@x")!.map((x) => x.status)).toEqual(["completed", "outstanding", "completed"]);
+    /* C: one of two finished, so half the cohort is past it */
+    expect(s.get("e@x")!.map((x) => x.status)).toEqual(["completed", "completed", "outstanding"]);
+  });
+  it("leaves a module Enrolled while the cohort has not reached it", () => {
+    const early = {
+      modules: ["A", "B"],
+      learners: [
+        { name: "Fay", email: "f@x", tags: ["CW1"], m: [[0, 100, 1], [1, 0, 0]] as [number, number, number][] },
+        { name: "Gus", email: "g@x", tags: ["CW1"], m: [[0, 20, 1], [1, 0, 0]] as [number, number, number][] },
+        { name: "Hal", email: "h@x", tags: ["CW1"], m: [[0, 0, 0], [1, 0, 0]] as [number, number, number][] },
+      ],
+    };
+    const s = trackerStatuses(early, early.learners, [0, 1], null);
+    expect(s.get("g@x")!.map((x) => x.status)).toEqual(["enrolled", "enrolled"]);
+    expect(s.get("f@x")!.map((x) => x.status)).toEqual(["completed", "enrolled"]);
+  });
+  it("never counts the provider's own scope tag as a cohort", () => {
+    expect(cohortTagsOf(["Swift", "WL46"], "Swift")).toEqual(["WL46"]);
+    expect(cohortTagsOf(["Swift", "WL46"], null)).toEqual(["Swift", "WL46"]);
+  });
+});
+
+describe("tracker workbook", () => {
+  const insights = {
+    modules: ["Day 1: Pay & Tax", "Day 2 <Safeguarding>"],
+    learners: [
+      { name: "=Amy", email: "a@x", tags: ["Swift", "CW7"], m: [[0, 100, 5], [1, 100, 9]] as [number, number, number][] },
+      { name: "Ben", email: "b@x", tags: ["Swift", "CW8"], m: [[0, 30, 4]] as [number, number, number][] },
+    ],
+  };
+  const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+  it("is a zip with every part a workbook needs", () => {
+    const bytes = trackerWorkbook(insights, insights.learners, "Swift", "4 December 2026");
+    expect([...bytes.slice(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    const t = text(bytes);
+    for (const part of ["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/styles.xml", "xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"]) {
+      expect(t).toContain(part);
+    }
+  });
+  it("lays the sheet out like the provider's tracker", () => {
+    const t = text(trackerWorkbook(insights, insights.learners, "Swift", "4 December 2026"));
+    expect(t).toContain(">Notes:<");
+    expect(t).toContain(">Status<");
+    expect(t).toContain(">Live<");
+    expect(t).toContain(">CW7<");
+    expect(t).not.toContain(">Swift<");
+    expect(t).toContain(">Completed<");
+    expect(t).toContain('state="frozen"');
+  });
+  it("escapes names and titles and never writes a formula", () => {
+    const t = text(trackerWorkbook(insights, insights.learners, "Swift", "x"));
+    expect(t).toContain("Day 1: Pay &amp; Tax");
+    expect(t).toContain("Day 2 &lt;Safeguarding&gt;");
+    expect(t).toContain(">=Amy<");
+    expect(t).not.toContain("<f>");
+  });
+  it("names columns past Z the way Excel does", () => {
+    expect(columnName(0)).toBe("A");
+    expect(columnName(25)).toBe("Z");
+    expect(columnName(26)).toBe("AA");
+    expect(columnName(701)).toBe("ZZ");
+    expect(columnName(702)).toBe("AAA");
+  });
+  it("checksums with standard CRC-32", () => {
+    expect(crc32(new TextEncoder().encode("123456789"))).toBe(0xcbf43926);
   });
 });

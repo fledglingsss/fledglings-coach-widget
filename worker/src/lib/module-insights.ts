@@ -136,10 +136,12 @@ export function outstandingRows(insights: ModuleInsights): OutstandingRow[] {
 
 /** Column order for the tracker grid. Providers run modules in a set
  * order (day 1, day 2...) and their own trackers read left to right in
- * that order. The platform does not record the order, but the data
- * shows it: in a sequence, earlier modules have more learners finished.
- * So columns run from the most completed to the least, ties A to Z.
- * Only modules at least one of these learners is enrolled on appear. */
+ * that order. The platform does not record it, so it is read from the
+ * titles: "Day 3", "Week 2", "Month 4" run in that order, days before
+ * weeks before months. Any other module follows, most completed first
+ * (in a sequence, earlier modules have more learners finished), ties
+ * A to Z. Only modules at least one of these learners is enrolled on
+ * appear. */
 export function trackerOrder(
   insights: ModuleInsights,
   learners: ModuleInsightLearner[] = insights.learners,
@@ -153,36 +155,134 @@ export function trackerOrder(
     }
   }
   return [...enrolled.keys()].sort((a, b) => {
+    const sa = programmeStep(insights.modules[a]!);
+    const sb = programmeStep(insights.modules[b]!);
+    if (sa && sb) return sa[0] - sb[0] || sa[1] - sb[1] || compareTitles(insights.modules[a]!, insights.modules[b]!);
+    if (sa || sb) return sa ? -1 : 1;
     const da = done.get(a) ?? 0;
     const db = done.get(b) ?? 0;
     return db - da || compareTitles(insights.modules[a]!, insights.modules[b]!);
   });
 }
 
-/** One tracker cell in words, exactly as the grid shows it. */
+/** Where a module sits in a programme, read from a title that starts
+ * "Day 3", "Week 2" or "Month 4": days come before weeks before months.
+ * Null when the title carries no step. */
+export function programmeStep(title: string): [number, number] | null {
+  const m = /^\s*(day|week|month)\s*(\d+)/i.exec(title);
+  if (!m) return null;
+  const unit = m[1]!.toLowerCase();
+  return [unit === "day" ? 0 : unit === "week" ? 1 : 2, Number(m[2])];
+}
+
+export type TrackerStatus = "completed" | "outstanding" | "enrolled" | "none";
+
+/** A learner's cohort tags: every tag except the provider's own scope
+ * tag, which every learner in scope carries and so says nothing about
+ * which intake they are in. Matches trkCohort on the dashboard. */
+export function cohortTagsOf(tags: string[], scopeTag: string | null): string[] {
+  return scopeTag ? tags.filter((x) => x !== scopeTag) : tags.slice();
+}
+
+/** Each learner's status on each module, in the words providers use
+ * in their own trackers:
+ *  - Completed: finished.
+ *  - Outstanding: not finished, and the learner should have reached it
+ *    by now - they have finished a module that comes after it, or at
+ *    least half of their cohort (two or more learners) has finished it.
+ *  - Enrolled: on the module, not finished, not yet due by either test.
+ *  - none: not enrolled (a grey cell).
+ * The platform records no due dates, so "due" is read from the
+ * learner's own progress and their cohort's. Cohort figures come from
+ * every learner in `cohortPool`, so filtering what is shown never
+ * changes anybody's status. */
+export function trackerStatuses(
+  insights: ModuleInsights,
+  learners: ModuleInsightLearner[],
+  order: number[],
+  scopeTag: string | null,
+  cohortPool: ModuleInsightLearner[] = insights.learners,
+): Map<string, Array<{ status: TrackerStatus; pct: number }>> {
+  const enrolled = new Map<string, number>();
+  const done = new Map<string, number>();
+  for (const l of cohortPool) {
+    for (const tag of cohortTagsOf(l.tags, scopeTag)) {
+      for (const [idx, pct] of l.m) {
+        const key = tag + "\u0000" + idx;
+        enrolled.set(key, (enrolled.get(key) ?? 0) + 1);
+        if (pct >= COMPLETE_PCT) done.set(key, (done.get(key) ?? 0) + 1);
+      }
+    }
+  }
+  const out = new Map<string, Array<{ status: TrackerStatus; pct: number }>>();
+  for (const l of learners) {
+    const byIdx = new Map(l.m.map((cell) => [cell[0], cell]));
+    const tags = cohortTagsOf(l.tags, scopeTag);
+    let lastDone = -1;
+    order.forEach((idx, pos) => {
+      const c = byIdx.get(idx);
+      if (c && c[1] >= COMPLETE_PCT) lastDone = pos;
+    });
+    out.set(
+      l.email,
+      order.map((idx, pos) => {
+        const c = byIdx.get(idx);
+        if (!c) return { status: "none" as const, pct: 0 };
+        if (c[1] >= COMPLETE_PCT) return { status: "completed" as const, pct: 100 };
+        const cohortPast = tags.some((tag) => {
+          const key = tag + "\u0000" + idx;
+          const e = enrolled.get(key) ?? 0;
+          return e >= 2 && (done.get(key) ?? 0) * 2 >= e;
+        });
+        return { status: pos < lastDone || cohortPast ? ("outstanding" as const) : ("enrolled" as const), pct: c[1] };
+      }),
+    );
+  }
+  return out;
+}
+
+export const TRACKER_WORDS: Record<TrackerStatus, string> = {
+  completed: "Completed",
+  outstanding: "Outstanding",
+  enrolled: "Enrolled",
+  none: "",
+};
+
+/** Learners in tracker order: grouped by cohort, then by name. */
+export function trackerLearnerOrder(
+  learners: ModuleInsightLearner[],
+  scopeTag: string | null,
+): ModuleInsightLearner[] {
+  const cohort = (l: ModuleInsightLearner) => cohortTagsOf(l.tags, scopeTag).join(", ");
+  return learners
+    .slice()
+    .sort((a, b) => compareTitles(cohort(a), cohort(b)) || compareTitles(a.name, b.name));
+}
+
+/** The tracker as spreadsheet rows (the CSV): a header, then one row
+ * per learner with a column per module in tracker order. */
+export function trackerTable(
+  insights: ModuleInsights,
+  learners: ModuleInsightLearner[] = insights.learners,
+  scopeTag: string | null = null,
+): string[][] {
+  const order = trackerOrder(insights, learners);
+  const sorted = trackerLearnerOrder(learners, scopeTag);
+  const statuses = trackerStatuses(insights, sorted, order, scopeTag);
+  const header = ["Name", "Email", "Cohort", ...order.map((i) => insights.modules[i]!)];
+  const rows = sorted.map((learner) => [
+    learner.name,
+    learner.email,
+    cohortTagsOf(learner.tags, scopeTag).join(", "),
+    ...statuses.get(learner.email)!.map((x) => TRACKER_WORDS[x.status] || "Not enrolled"),
+  ]);
+  return [header, ...rows];
+}
+
+/** One tracker cell in words, as the on-screen grid describes it. */
 export function trackerWord(cell: ModuleCell | undefined): string {
   if (!cell) return "Not enrolled";
   if (cell[1] >= COMPLETE_PCT) return "Completed";
   if (cell[1] > 0) return `In progress (${cell[1]}%)`;
   return "Not started";
-}
-
-/** The tracker as spreadsheet rows: a header, then one row per learner
- * with a column per module in tracker order. */
-export function trackerTable(
-  insights: ModuleInsights,
-  learners: ModuleInsightLearner[] = insights.learners,
-): string[][] {
-  const order = trackerOrder(insights, learners);
-  const header = ["Name", "Email", "Cohort", ...order.map((i) => insights.modules[i]!)];
-  const rows = learners.map((learner) => {
-    const byIdx = new Map(learner.m.map((cell) => [cell[0], cell]));
-    return [
-      learner.name,
-      learner.email,
-      learner.tags.join("; "),
-      ...order.map((i) => trackerWord(byIdx.get(i))),
-    ];
-  });
-  return [header, ...rows];
 }

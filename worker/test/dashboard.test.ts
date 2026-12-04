@@ -1396,13 +1396,33 @@ describe("tracker export and cohort group moves", () => {
     const text = await res.text();
     const lines = text.replace(/^\uFEFF/, "").split("\r\n");
     expect(lines[0]).toBe('"Name","Email","Cohort","Day 1 Pay","Day 2 Safeguarding"');
-    expect(lines.find((l) => l.includes("amy@swift.test"))).toContain('"Completed","In progress (30%)"');
+    expect(lines.find((l) => l.includes("amy@swift.test"))).toContain('"Completed","Enrolled"');
     expect(lines.find((l) => l.includes("ben@swift.test"))).toContain('"Completed","Not enrolled"');
     expect(text).not.toContain("zed@other.test");
     const one = await app.request(get("/dashboard/tracker.csv?cohort=CW8", await cookieFor("swift-code-1")), undefined, env);
     const oneText = await one.text();
     expect(oneText).toContain("ben@swift.test");
     expect(oneText).not.toContain("amy@swift.test");
+  });
+
+  it("downloads the tracker as a real Excel workbook, scoped and filterable", async () => {
+    const env = makeEnv();
+    await seed(env);
+    const res = await app.request(get("/dashboard/tracker.xlsx", await cookieFor("swift-code-1")), undefined, env);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    expect(res.headers.get("Content-Disposition")).toContain(".xlsx");
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    expect([...bytes.slice(0, 2)]).toEqual([0x50, 0x4b]);
+    const text = new TextDecoder().decode(bytes);
+    expect(text).toContain(">Notes:<");
+    expect(text).toContain(">Live<");
+    expect(text).not.toContain("zed@other.test");
+    const one = await app.request(get("/dashboard/tracker.xlsx?cohort=CW8", await cookieFor("swift-code-1")), undefined, env);
+    const oneText = new TextDecoder().decode(new Uint8Array(await one.arrayBuffer()));
+    expect(oneText).toContain(">CW8<");
+    expect(oneText).not.toContain(">CW7<");
+    expect((await app.request(get("/dashboard/tracker.xlsx"), undefined, env)).status).toBe(401);
   });
 
   it("lists only the provider's own groups", async () => {
