@@ -25,8 +25,8 @@ export interface CourseRecord {
 
 /**
  * Display name rule (founder 2026-07-19): usernames/ids are the name
- * without separators ("sakawan"), but the EMAIL local part carries the
- * separator ("sak.awan@…") — so derive "Sak Awan" from the email,
+ * without separators ("rileysample"), but the EMAIL local part carries the
+ * separator ("riley.sample@…") — so derive "Riley Sample" from the email,
  * falling back to first/last name fields, then the username.
  */
 export function displayName(input: {
@@ -35,7 +35,7 @@ export function displayName(input: {
   lastName?: string;
   username?: string;
 }): string {
-  /* CamelCase carries the word break in its capitals ("EllaDaly") —
+  /* CamelCase carries the word break in its capitals ("JordanExample") —
    * split there before titleCase lowercases it away. LearnWorlds
    * accounts often hold the full run-together name in first_name. */
   const camelSplit = (s: string) => s.replace(/([a-z])([A-Z])/g, "$1 $2");
@@ -52,8 +52,8 @@ export function displayName(input: {
   const parts = local.split(/[._\-+]+/).filter((p) => /[a-z]/i.test(p));
   if (parts.length >= 2) return titleCase(parts.join(" "));
 
-  /* Username is first+last run together ("sakawan"): if it starts with
-   * the known first name, the remainder is the surname → "Sak Awan". */
+  /* Username is first+last run together ("rileysample"): if it starts with
+   * the known first name, the remainder is the surname → "Riley Sample". */
   const username = (input.username ?? "").trim();
   const first = (input.firstName ?? "").trim();
   if (first && username.toLowerCase().startsWith(first.toLowerCase())) {
@@ -181,7 +181,7 @@ export function advanceStreak(prev: StreakState | null, todayIso: string): Strea
 
 export interface LeaderboardEntry {
   h: string; // 12-char email-hash prefix (never the email)
-  n: string; // display name (see displayName), e.g. "Sak Awan"
+  n: string; // display name (see displayName), e.g. "Riley Sample"
   completed: number;
   score: number;
 }

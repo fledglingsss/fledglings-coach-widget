@@ -20,10 +20,10 @@ const COMPLETED = {
     completed_at: NOW_S - 30,
     course: { id: "sso-2-2", title: "Money Confidence & Everyday Decisions" },
     user: {
-      email: "Sak.Awan@Example.com",
-      username: "sakawan",
-      first_name: "Sak",
-      last_name: "Awan",
+      email: "Riley.Sample@Example.com",
+      username: "rileysample",
+      first_name: "Riley",
+      last_name: "Sample",
       tags: ["Swift Learners"],
       created: NOW_S - 90 * 86400,
     },
@@ -48,8 +48,8 @@ describe("parseWebhookEvent", () => {
     const ev = parseWebhookEvent(COMPLETED, NOW);
     expect(ev).not.toBeNull();
     expect(ev!.type).toBe("courseCompleted");
-    expect(ev!.email).toBe("sak.awan@example.com");
-    expect(ev!.name).toBe("Sak Awan");
+    expect(ev!.email).toBe("riley.sample@example.com");
+    expect(ev!.name).toBe("Riley Sample");
     expect(ev!.tags).toEqual(["Swift Learners"]);
     expect(ev!.courseTitle).toBe("Money Confidence & Everyday Decisions");
     expect(ev!.at).toBe(NOW_S - 30);

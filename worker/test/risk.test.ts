@@ -16,8 +16,8 @@ const nowSecs = NOW.getTime() / 1000;
 function learner(over: Partial<RiskInput>): RiskInput {
   return {
     id: "u1",
-    email: "sak.awan@example.com",
-    name: "Sak Awan",
+    email: "riley.sample@example.com",
+    name: "Riley Sample",
     createdSecs: nowSecs - 60 * DAY,
     lastLoginSecs: nowSecs - 1 * DAY,
     tags: ["Cohort 24B"],
@@ -97,13 +97,13 @@ describe("assessLearner tiers", () => {
 
 describe("nudges", () => {
   it("writes a warm first-login invitation for never-logged-in learners", () => {
-    const n = buildNudge("Sak Awan", "high", null);
-    expect(n).toContain("Hi Sak");
+    const n = buildNudge("Riley Sample", "high", null);
+    expect(n).toContain("Hi Riley");
     expect(n).toContain("ready and waiting");
     expect(n).not.toContain("judgement");
   });
   it("never guilt-trips a drifting learner", () => {
-    const n = buildNudge("Sak Awan", "medium", 14);
+    const n = buildNudge("Riley Sample", "medium", 14);
     expect(n).toContain("no judgement");
     expect(n.toLowerCase()).not.toContain("disappoint");
   });

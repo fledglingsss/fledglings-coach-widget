@@ -460,7 +460,7 @@ export function renderOpsPage(label: string): string {
     "<div class='c'>paste learners as <b>email, name</b> (one per line) - dry-run shows exactly what will happen before anything is created. " +
     "Existing accounts are never modified.</div></div></div>" +
     "<div class='pb'>" +
-    "<textarea id='ob-rows' rows='6' placeholder='sak.awan@college.ac.uk, Sak Awan&#10;jamie.l@college.ac.uk, Jamie Lee' " +
+    "<textarea id='ob-rows' rows='6' placeholder='riley.sample@college.ac.uk, Riley Sample&#10;jamie.l@college.ac.uk, Jamie Lee' " +
     "style='width:100%;border:1.5px solid var(--hair);border-radius:10px;padding:12px;font-family:ui-monospace,Consolas,monospace;font-size:13px'></textarea>" +
     "<div class='opsrow' style='margin-top:12px'>" +
     "<input id='ob-tag' placeholder='Cohort tag (e.g. Swift Learners)' maxlength='60'>" +

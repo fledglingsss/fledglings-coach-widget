@@ -74,28 +74,28 @@ describe("decodeHtml", () => {
 
 describe("displayName", () => {
   it("derives a spaced, title-cased name from the email local part", () => {
-    expect(displayName({ email: "sak.awan@example.com" })).toBe("Sak Awan");
-    expect(displayName({ email: "sak_awan@example.com" })).toBe("Sak Awan");
-    expect(displayName({ email: "SAK-AWAN@example.com" })).toBe("Sak Awan");
+    expect(displayName({ email: "riley.sample@example.com" })).toBe("Riley Sample");
+    expect(displayName({ email: "riley_sample@example.com" })).toBe("Riley Sample");
+    expect(displayName({ email: "RILEY-SAMPLE@example.com" })).toBe("Riley Sample");
   });
   it("splits a run-together username using the first name as prefix", () => {
-    expect(displayName({ email: "sakawan@example.com", firstName: "sak", username: "sakawan" })).toBe("Sak Awan");
+    expect(displayName({ email: "rileysample@example.com", firstName: "riley", username: "rileysample" })).toBe("Riley Sample");
   });
   it("prefers first+last fields when both are present", () => {
-    expect(displayName({ email: "x@example.com", firstName: "sak", lastName: "awan" })).toBe("Sak Awan");
+    expect(displayName({ email: "x@example.com", firstName: "riley", lastName: "sample" })).toBe("Riley Sample");
   });
   it("splits camelCase usernames at their capitals", () => {
-    expect(displayName({ email: "elladaly20@icloud.com", username: "EllaDaly" })).toBe("Ella Daly");
-    expect(displayName({ email: "nf@gmail.com", username: "NatashaFearnhead" })).toBe("Natasha Fearnhead");
+    expect(displayName({ email: "jordanexample20@example.test", username: "JordanExample" })).toBe("Jordan Example");
+    expect(displayName({ email: "mf@example.test", username: "MorganFixture" })).toBe("Morgan Fixture");
   });
   it("splits a camelCase first_name holding the whole name", () => {
-    expect(displayName({ email: "elladaly20@icloud.com", firstName: "EllaDaly", username: "EllaDaly" })).toBe("Ella Daly");
+    expect(displayName({ email: "jordanexample20@example.test", firstName: "JordanExample", username: "JordanExample" })).toBe("Jordan Example");
   });
   it("never splits internal capitals in already-spaced names", () => {
     expect(displayName({ email: "x@example.com", firstName: "Sarah", lastName: "McDonald" })).toBe("Sarah Mcdonald");
   });
   it("falls back gracefully", () => {
-    expect(displayName({ email: "sakawan@example.com" })).toBe("Sakawan");
+    expect(displayName({ email: "rileysample@example.com" })).toBe("Rileysample");
     expect(displayName({})).toBe("Fledglings Learner");
   });
 });
